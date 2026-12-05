@@ -28,7 +28,6 @@ internal class ConversationTable(context:Context, private val nextUnread:()->Uni
  private val sourceIds=mutableListOf("")
  private fun integration(c:Conversation)=c.source.substringBefore(" · ").trim()
  private val controls=LinearLayout(context).apply{orientation=HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
- private val moreControls=LinearLayout(context).apply{orientation=HORIZONTAL;gravity=Gravity.CENTER_VERTICAL;visibility=GONE}
  private val search=EditText(context).apply{setSingleLine(true);textSize=13f;hint=label("Search conversations","Zoek gesprekken");contentDescription=hint;tag="chat.table.search";setPadding(dp(8),0,dp(8),0);UiStyle.bindText(this)}
  private val source=Spinner(context).apply{tag="chat.table.source";contentDescription=label("Filter by integration","Filter op integratie")}
  private var readFilter=ConversationFilter.ALL
@@ -93,7 +92,7 @@ internal class ConversationTable(context:Context, private val nextUnread:()->Uni
   Ui.watch(next,"chat-next-unread"){next.text=label("Next unread","Volgend ongelezen");next.contentDescription=label("Next unread conversation, Ctrl+Shift+U","Volgend ongelezen gesprek, Ctrl+Shift+U")}
   UiStyle.watch(next,"chat-next-unread-theme"){next.setTextColor(UiStyle.current().ink);next.backgroundTintList=android.content.res.ColorStateList.valueOf(UiStyle.current().surface)}
   filterButtons.values.forEach{filters.addView(it,LayoutParams(0,dp(48),1f))};addView(filters,LayoutParams(-1,dp(48)))
-  controls.addView(source,LayoutParams(0,dp(48),1.2f));controls.addView(sort,LayoutParams(0,dp(48),1f));addView(controls,LayoutParams(-1,dp(48)));addView(moreControls,LayoutParams(-1,dp(48)))
+  controls.addView(source,LayoutParams(0,dp(48),1.2f));controls.addView(sort,LayoutParams(0,dp(48),1f));addView(controls,LayoutParams(-1,dp(48)))
   heading.addView(cell(label("Conversation","Gesprek"),4f));heading.addView(cell(label("Integration","Integratie"),2f));heading.addView(cell(label("Latest","Laatste"),2f).apply{gravity=Gravity.CENTER_VERTICAL or Gravity.END});addView(heading,LayoutParams(-1,dp(26)))
   list.adapter=adapter;addView(list,LayoutParams(-1,0,1f));addView(empty,LayoutParams(-1,-2));addView(count,LayoutParams(-1,-2))
   val change=object:AdapterView.OnItemSelectedListener{override fun onNothingSelected(parent:AdapterView<*>?){};override fun onItemSelected(parent:AdapterView<*>?,view:View?,position:Int,id:Long){filter()}}
@@ -161,5 +160,13 @@ internal class ConversationTable(context:Context, private val nextUnread:()->Uni
   search.setText("");source.setSelection(0);setReadFilter(mode);search.requestFocus();search.selectAll()
  }
  fun focusList(){list.requestFocus()}
- override fun onSizeChanged(w:Int,h:Int,oldw:Int,oldh:Int){super.onSizeChanged(w,h,oldw,oldh);val next=w<dp(400);if(next!=compact){compact=next;heading.getChildAt(2).visibility=if(compact)GONE else VISIBLE;(sort.parent as? ViewGroup)?.removeView(sort);if(compact){moreControls.addView(sort,LayoutParams(-1,dp(48)));moreControls.visibility=VISIBLE}else{moreControls.visibility=GONE;controls.addView(sort,LayoutParams(0,dp(48),1f))};adapter.notifyDataSetChanged()};val inner=(w-dp(20)).coerceAtLeast(0);val widths=if(compact)intArrayOf(inner*4/6,inner-inner*4/6,0)else intArrayOf(inner*4/8,inner*2/8,inner-inner*6/8);for(i in widths.indices)heading.getChildAt(i).layoutParams=(heading.getChildAt(i).layoutParams as LayoutParams).apply{width=widths[i];weight=0f}}
+ override fun onSizeChanged(w:Int,h:Int,oldw:Int,oldh:Int){
+  super.onSizeChanged(w,h,oldw,oldh)
+  val next=w<dp(400)||h<dp(360)
+  heading.visibility=if(h<dp(360))GONE else VISIBLE
+  if(next!=compact){compact=next;heading.getChildAt(2).visibility=if(compact)GONE else VISIBLE;adapter.notifyDataSetChanged()}
+  val inner=(w-dp(20)).coerceAtLeast(0)
+  val widths=if(compact)intArrayOf(inner*4/6,inner-inner*4/6,0)else intArrayOf(inner*4/8,inner*2/8,inner-inner*6/8)
+  for(i in widths.indices)heading.getChildAt(i).layoutParams=(heading.getChildAt(i).layoutParams as LayoutParams).apply{width=widths[i];weight=0f}
+ }
 }
