@@ -111,6 +111,7 @@ class AgentWorkspace(
  }
  /** Esc stops the selected run once focused children (activity rows, editor) leave the key unhandled. */
  override fun dispatchKeyEvent(event:KeyEvent):Boolean{if(super.dispatchKeyEvent(event))return true;if(event.keyCode!=KeyEvent.KEYCODE_ESCAPE)return false;val stop=menuCommands().firstOrNull{it.id=="chat.interrupt"}?:return false;if(stop.enabledNow?.invoke()!=true)return false;if(event.action==KeyEvent.ACTION_DOWN&&event.repeatCount==0)stop.action();return true}
+ fun focusComposer(){input.requestFocus()}
  fun executeCommand(id:String){menuCommands().firstOrNull{it.id==id}?.let{if(it.enabled&&(it.enabledNow?.invoke()!=false))it.action()}}
  override fun statusText():CharSequence= listOfNotNull(source?.let{"${it.label} · ${it.profile}"},source?.let{if(!it.enabled)AgentUi.word(AgentWord.UNAVAILABLE)else if(!it.canSend)AgentUi.word(AgentWord.READ_ONLY)else null},latestRun?.optString("status")?.takeIf{it.isNotEmpty()}?.let{AgentUi.state(it)},latestRun?.optString("streamState")?.takeIf{it.isNotEmpty()}?.let{AgentUi.state(it)},lastError?.code,if(observationPaused)AgentUi.word(AgentWord.REVIEW)else null).joinToString("\n")
  override fun feedbackContext()=JSONObject().put("agentSourceId",source?.id).put("agentSessionId",session).put("agentRunId",selectedRun).put("agentStreamState",latestRun?.optString("streamState"))

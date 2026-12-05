@@ -71,4 +71,20 @@ class AgentChatHookTest {
   setAgent("latestRun",JSONObject().put("status","completed"));AgentWorkspace::class.java.getDeclaredMethod("renderStatus").apply{isAccessible=true}.invoke(agent);assertEquals(View.GONE,status.visibility)
  }
 
+ @Test fun navigatorEscapeRestoresHumanAndAgentComposersAndDrafts(){
+  for(id in listOf("human","A")){
+   activate(id);drain()
+   val composer=if(id=="human")get("input") as EditText else all(agent).filterIsInstance<EditText>().single()
+   composer.setText("draft for $id");composer.requestFocus()
+   val provider=chat as EpocCommandProvider
+   provider.menuCommands().first{it.id=="chat.choose"}.action();drain()
+   val search=all(chat).first{it.tag=="chat.table.search"} as EditText
+   assertTrue(search.hasFocus())
+   chat.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN,KeyEvent.KEYCODE_ESCAPE));chat.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP,KeyEvent.KEYCODE_ESCAPE));drain()
+   assertTrue("Visible $id composer is focused",composer.hasFocus());assertEquals("draft for $id",composer.text.toString())
+   assertTrue(provider.menuCommands().any{it.id=="chat.choose.unread"&&it.shortcutShift})
+   assertTrue(provider.menuCommands().any{it.id=="chat.nextUnread"&&it.shortcutShift})
+  }
+ }
+
 }
