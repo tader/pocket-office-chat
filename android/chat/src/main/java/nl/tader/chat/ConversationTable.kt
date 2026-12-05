@@ -101,7 +101,7 @@ internal class ConversationTable(context:Context, private val open:(String)->Uni
  }
  fun update(items:List<Conversation>,selected:String,unread:(Conversation)->Int,recent:Map<String,Long>,known:Set<String>){
   val oldSource=sourceIds.getOrNull(source.selectedItemPosition).orEmpty()
-  rows=items.map{val n=unread(it);Row(it,if(n!=0||it.id in known)n else null,recent[it.id]?:0)};selectedId=selected
+  rows=items.map{val n=unread(it);Row(it,if(n==UNREAD_UNKNOWN)null else if(n!=0||it.id in known)n else null,recent[it.id]?:0)};selectedId=selected
   val groups=items.map(::integration).filter{it.isNotEmpty()}.distinct().sortedBy{it.lowercase(Locale.ROOT)}
   sourceIds.clear();sourceIds.add("");sourceIds.addAll(groups)
   source.adapter=spinnerAdapter(listOf(label("All integrations","Alle integraties"))+groups)

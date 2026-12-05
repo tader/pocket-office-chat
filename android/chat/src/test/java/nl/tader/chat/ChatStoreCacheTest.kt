@@ -66,4 +66,51 @@ class ChatStoreCacheTest{
   assertEquals("Van: Saved contact",after.single().getString("state"));assertEquals("Hello",after.single().getString("text"))
  }
 
+ @Test fun unreadSnapshotPreservesForcedStateAndOtherWritersInvalidateAfterCommit(){
+  store.receive("a",JSONArray().put(JSONObject().put("id","r1").put("text","Hello").put("created",1)))
+  assertEquals(1,store.unread("a"));val before=store.unreadRevision()
+  ChatStore(RuntimeEnvironment.getApplication()).use{other->other.markRead("a",true)}
+  assertTrue(store.unreadRevision()>before);assertTrue(store.isForcedUnread("a"));assertEquals(-1,store.unreadCounts()["a"])
+  store.markRead("a");assertEquals(0,store.unread("a"));assertFalse(store.isForcedUnread("a"))
+ }
+ @Test fun failedReceiveDoesNotAdvanceUnreadRevisionAndWakesSuspendedReaders(){
+  val before=store.unreadRevision();var notifications=0;val observer:()->Unit={notifications++};store.observeUnread(observer)
+  try{try{store.receive("a",JSONArray().put(JSONObject().put("text","Missing id")));fail("Accepted malformed receive")}catch(_:org.json.JSONException){}
+   assertEquals(before,store.unreadRevision());assertEquals(1,notifications)
+   store.receive("a",JSONArray());assertEquals(2,notifications)
+  }finally{store.removeUnreadObserver(observer)}
+ }
+
+ @Test fun agentReadPredicateDoesNotAdvanceWatermarkForOutgoingOnlyHistory(){
+  store.receive("a",JSONArray().put(JSONObject().put("id","own").put("text","Sent").put("created",20).put("isOwn",true)))
+  assertFalse(store.markReadIfUnread("a"))
+  store.receive("a",JSONArray().put(JSONObject().put("id","incoming").put("text","Earlier incoming").put("created",10)))
+  assertEquals(1,store.unread("a"));assertTrue(store.markReadIfUnread("a"));assertEquals(0,store.unread("a"))
+ }
+ @Test fun bindingGateDoesNotAdoptPopulatedDataForAnotherServer(){
+  val context=RuntimeEnvironment.getApplication() as android.content.Context
+  try{UnreadDatabaseBinding.read(context,"",store);fail("Unconfigured legacy data adopted")}catch(_:IllegalArgumentException){}
+  try{UnreadDatabaseBinding.read(context,"server-one",store);fail("Unverified populated legacy data adopted")}catch(_:IllegalArgumentException){}
+  val key=java.security.MessageDigest.getInstance("SHA-256").digest("server-one".toByteArray()).joinToString(""){"%02x".format(it.toInt()and 255)}
+  context.getSharedPreferences("chat-unread-binding",0).edit().putString("owner",key).commit()
+  assertNotNull(UnreadDatabaseBinding.read(context,"server-one",store))
+  try{UnreadDatabaseBinding.read(context,"server-two",store);fail("Old account data relabeled")}catch(_:IllegalArgumentException){}
+ }
+ @Test fun observerSeesOnlyCommittedReadableState(){
+  val other=ChatStore(RuntimeEnvironment.getApplication());var observed:Int?=null
+  val observer:()->Unit={assertTrue(store.unreadSnapshotRevision()>=0);observed=other.unread("a")}
+  store.observeUnread(observer)
+  try{store.receive("a",JSONArray().put(JSONObject().put("id","new").put("text","New").put("created",10)));assertEquals(1,observed)}finally{store.removeUnreadObserver(observer);other.close()}
+ }
+
+ @Test fun orphanUnreadRowsCannotBeAdoptedAsAnEmptyDatabase(){
+  val context=RuntimeEnvironment.getApplication() as android.content.Context
+  context.getSharedPreferences("chat-unread-binding",0).edit().clear().commit()
+  ChatStore(context,"orphan-unread.sqlite").use{orphan->
+   orphan.receive("orphan",JSONArray().put(JSONObject().put("id","orphan-message").put("text","Private").put("created",1)))
+   assertTrue(orphan.conversations().isEmpty());assertTrue(orphan.hasStoredChatData())
+   try{UnreadDatabaseBinding.read(context,"new-server",orphan);fail("Orphan data adopted")}catch(_:IllegalArgumentException){}
+  }
+ }
+
 }

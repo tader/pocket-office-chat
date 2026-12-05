@@ -1,0 +1,195 @@
+diff --git a/android/suite/build.gradle.kts b/android/suite/build.gradle.kts
+index 9c2a75a..a5c3e30 100644
+--- a/android/suite/build.gradle.kts
++++ b/android/suite/build.gradle.kts
+@@ -8,6 +8,17 @@ android { namespace="nl.tader.suite"; compileSdk=36
+ }
+ dependencies { implementation(project(":freecell")); testImplementation("junit:junit:4.13.2");testImplementation("org.robolectric:robolectric:4.17"); implementation(project(":memo")); implementation(project(":browser")); implementation(project(":email")); implementation(project(":ssh")); implementation(project(":mines")); implementation(project(":chat")); implementation(project(":toolkit"));implementation(project(":bridge"));implementation(project(":system"));implementation(project(":agenda"));implementation(project(":word"));implementation(project(":sheet")); }
+
++// Local investigation only: release code paths, fixture ID and local test signing.
++if (providers.gradleProperty("chatProfile").isPresent) {
++ require(providers.gradleProperty("contextFixture").isPresent)
++ android {
++  testBuildType="release"
++  sourceSets.getByName("release").manifest.srcFile("src/profile/AndroidManifest.xml")
++  defaultConfig { testInstrumentationRunner="nl.tader.suite.ChatProfileRunner" }
++  buildTypes { getByName("release") { signingConfig=signingConfigs.getByName("debug") } }
++ }
++}
++
+ // Release credentials are supplied only by the trusted release workflow.
+ android {
+  val signingStore=providers.environmentVariable("POCKET_SIGNING_STORE").orNull
+diff --git a/android/suite/src/androidTest/java/nl/tader/suite/ChatProfileRunner.kt b/android/suite/src/androidTest/java/nl/tader/suite/ChatProfileRunner.kt
+new file mode 100644
+index 0000000..3827b1f
+--- /dev/null
++++ b/android/suite/src/androidTest/java/nl/tader/suite/ChatProfileRunner.kt
+@@ -0,0 +1,158 @@
++package nl.tader.suite
++
++import android.app.Activity
++import android.app.Instrumentation
++import android.content.Intent
++import android.os.Bundle
++import android.os.SystemClock
++import android.os.Trace
++import android.os.Handler
++import android.os.HandlerThread
++import android.view.FrameMetrics
++import android.view.View
++import android.view.ViewGroup
++import android.view.ViewTreeObserver
++import android.widget.EditText
++import android.widget.TextView
++import nl.tader.chat.*
++import nl.tader.toolkit.*
++import org.json.JSONArray
++import org.json.JSONObject
++import java.util.concurrent.CountDownLatch
++import java.util.concurrent.ExecutorService
++import java.util.concurrent.TimeUnit
++
++/** Experimental offline benchmark; refuses to run outside the disposable fixture APK. */
++class ChatProfileRunner : Instrumentation() {
++ private var args=Bundle()
++ override fun onCreate(arguments:Bundle?) { super.onCreate(arguments);args=arguments?:Bundle();start() }
++ private fun ui(block:()->Unit) { var failure:Throwable?=null;runOnMainSync{try{block()}catch(t:Throwable){failure=t}};failure?.let{throw it} }
++ private fun all(v:View):List<View> = listOf(v)+if(v is ViewGroup)(0 until v.childCount).flatMap{all(v.getChildAt(it))}else emptyList()
++ override fun onStart() {
++  val result=Bundle();val samples=JSONArray();val frames=JSONArray()
++  val frameThread=HandlerThread("fixture-frame-metrics").apply{start()}
++  val stage=java.util.concurrent.atomic.AtomicReference("setup")
++  try {
++   check(targetContext.packageName=="nl.tader.pocketoffice.fixture")
++   check(!ChatTransport(targetContext).configured()) { "Fixture must have no account configured" }
++   OfficeSync.suspended=true;FeedbackSync.suspended=true
++   ui{LiveUpdates.active=false}
++   targetContext.getSharedPreferences("global",0).edit().putString("language","nl").commit()
++   val a=startActivitySync(Intent(targetContext,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as EpocActivity
++   a.window.addOnFrameMetricsAvailableListener({_,metrics,dropped->
++    synchronized(frames){frames.put(JSONObject().put("name",stage.get()).put("totalMs",metrics.getMetric(FrameMetrics.TOTAL_DURATION)/1e6).put("layoutMs",metrics.getMetric(FrameMetrics.LAYOUT_MEASURE_DURATION)/1e6).put("drawMs",metrics.getMetric(FrameMetrics.DRAW_DURATION)/1e6).put("vsyncDelayMs",(metrics.getMetric(FrameMetrics.VSYNC_TIMESTAMP)-metrics.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP))/1e6).put("droppedCallbacks",dropped))}
++   },Handler(frameThread.looper))
++   ui{a.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);LiveUpdates.active=false}
++   if(args.getString("smoke")=="true") {
++    result.putString("result","smoke-send-ms="+ChatLatencyChecks.run(this,a));finish(Activity.RESULT_OK,result);return
++   }
++   if(args.getString("cleanup")=="true") {
++    ChatStore(targetContext).use{s->val ids=s.conversations().map{it.id};check(ids.all{it.matches(Regex("synthetic-[0-9]+"))});ids.forEach{s.remove(it)}}
++    result.putString("result","Removed synthetic benchmark rows only");finish(Activity.RESULT_OK,result);return
++   }
++   if(args.getString("cold")=="true") {
++    check(ChatStore(targetContext).use{it.conversations().isNotEmpty()})
++    val root=a.window.decorView;val latch=CountDownLatch(1);var start=0L;var elapsed=0.0;var action=0.0
++    lateinit var listener:ViewTreeObserver.OnDrawListener
++    ui {
++     listener=ViewTreeObserver.OnDrawListener{if(start!=0L){elapsed=(SystemClock.elapsedRealtimeNanos()-start)/1e6;start=0;root.post{root.viewTreeObserver.removeOnDrawListener(listener)};latch.countDown()}}
++     root.viewTreeObserver.addOnDrawListener(listener);start=SystemClock.elapsedRealtimeNanos();a.open(ChatApp());action=(SystemClock.elapsedRealtimeNanos()-start)/1e6;root.invalidate()
++    }
++    check(latch.await(20,TimeUnit.SECONDS));result.putString("result",JSONObject().put("name","process-first-chat-open").put("actionMs",action).put("drawMs",elapsed).toString())
++    if(args.getString("gfx")=="true") {
++     waitForIdleSync()
++     android.os.ParcelFileDescriptor.AutoCloseInputStream(getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES).executeShellCommand("dumpsys gfxinfo nl.tader.pocketoffice.fixture framestats")).use{stream->result.putString("gfxinfo",stream.bufferedReader().readText())}
++    }
++    finish(Activity.RESULT_OK,result);return
++   }
++   val count=args.getString("conversations","25").toInt();val rows=args.getString("rows","100").toInt();val repeats=args.getString("repeats","30").toInt()
++   require(count in 2..100 && rows in 100..5000 && repeats in 1..50)
++   val store=ChatStore(targetContext)
++   check(store.conversations().isEmpty()) { "Use a fresh disposable emulator/package for each dataset" }
++   val db=store.writableDatabase
++   db.beginTransaction()
++   try {
++    val c=db.compileStatement("INSERT INTO conversations(id,title,source,kind,updated) VALUES(?,?,?,'human',?)")
++    val m=db.compileStatement("INSERT INTO messages(id,conversation,text,state,created,remote_id) VALUES(?,?,?,'Van: Synthetic',?,?)")
++    for(n in 0 until count) {
++     val id="synthetic-$n";c.bindString(1,id);c.bindString(2,"Synthetic conversation $n");c.bindString(3,"Offline");c.bindLong(4,n.toLong());c.executeInsert()
++     db.execSQL("INSERT INTO chat_read_state VALUES(?,?,0)",arrayOf(id,(rows-20).toLong()))
++     for(k in 1..rows) {m.bindString(1,"remote:$id:$k");m.bindString(2,id);m.bindString(3,"$id row $k "+"x".repeat(160));m.bindLong(4,k.toLong());m.bindString(5,"$k");m.executeInsert()}
++    }
++    c.close();m.close();db.setTransactionSuccessful()
++   } finally {db.endTransaction()}
++   // Explicitly bind this verified synthetic fixture; production must not adopt populated legacy data.
++   val owner=java.security.MessageDigest.getInstance("SHA-256").digest(ByteArray(0)).joinToString(""){"%02x".format(it.toInt()and 255)}
++   targetContext.getSharedPreferences("chat-unread-binding",0).edit().putString("owner",owner).commit()
++   // Public writes advance the real cache versions after bulk seeding.
++   store.put("synthetic-0","Synthetic conversation 0","Offline","human");store.receive("synthetic-0",JSONArray())
++   val prefs=targetContext.getSharedPreferences("chat-ui",0)
++   prefs.edit().putString("tabs",JSONArray(listOf("synthetic-0","synthetic-1")).toString()).putString("active","synthetic-0").putBoolean("follow:synthetic-0",false).putBoolean("follow:synthetic-1",false).commit()
++   var w:View?=null
++   fun workspace():View=all(a.window.decorView).first{it.javaClass.simpleName=="ChatWorkspace"}
++   fun field(name:String):Any=w!!.javaClass.getDeclaredField(name).apply{isAccessible=true}.get(w)!!
++   fun invoke(name:String) {w!!.javaClass.getDeclaredMethod(name,Boolean::class.javaPrimitiveType).apply{isAccessible=true}.invoke(w,false)}
++   fun drain() {if(w!=null)(w!!.javaClass.getDeclaredField("storage").apply{isAccessible=true}.get(null) as ExecutorService).submit{}.get(15,TimeUnit.SECONDS);waitForIdleSync()}
++   fun timing(name:String,block:()->Unit):Double {val start=SystemClock.elapsedRealtimeNanos();Trace.beginSection(name);try{block()}finally{Trace.endSection()};return (SystemClock.elapsedRealtimeNanos()-start)/1e6}
++   fun sample(name:String,block:()->Unit) {var ms=0.0;ui{ms=timing(name,block)};samples.put(JSONObject().put("name",name).put("ms",ms))}
++   fun draw(name:String,ready:()->Boolean={true},action:()->Unit) {
++    val latch=CountDownLatch(1);var start=0L;var drawn=0.0;var actionMs=0.0;stage.set(name)
++    val root=a.window.decorView
++    lateinit var listener:ViewTreeObserver.OnDrawListener
++    ui {
++     listener=ViewTreeObserver.OnDrawListener{if(start!=0L&&ready()){drawn=(SystemClock.elapsedRealtimeNanos()-start)/1e6;start=0;root.post{if(root.viewTreeObserver.isAlive)root.viewTreeObserver.removeOnDrawListener(listener)};latch.countDown()}}
++     root.viewTreeObserver.addOnDrawListener(listener);start=SystemClock.elapsedRealtimeNanos();actionMs=timing(name,action);root.invalidate()
++    }
++    check(latch.await(20,TimeUnit.SECONDS)){"No matching draw: $name"}
++    samples.put(JSONObject().put("name",name).put("actionMs",actionMs).put("drawMs",drawn));drain();stage.set("between")
++   }
++   fun settled() {
++    val until=SystemClock.uptimeMillis()+20000
++    while(SystemClock.uptimeMillis()<until) {
++     var done=false
++     ui {
++      val cache=runCatching{field("unreadSnapshots")}.getOrNull()
++      if(cache==null)done=true else {
++       val snapshot=cache.javaClass.getDeclaredField("snapshot").apply{isAccessible=true}.get(cache)
++       done=snapshot!=null&&(snapshot.javaClass.getDeclaredMethod("getRevision").apply{isAccessible=true}.invoke(snapshot) as Long)==store.unreadRevision()
++      }
++     }
++     if(done){drain();return};Thread.sleep(5)
++    }
++    error("Unread snapshot did not converge")
++   }
++   draw("workspace-open") {a.open(ChatApp());w=workspace()};settled()
++   val ws=field("store") as ChatStore
++   fun switch(name:String) {
++    var expected=""
++    ui{expected=if(uiActive(w!!)=="synthetic-0")"synthetic-1"else"synthetic-0"}
++    draw(name,ready={uiActive(w!!)==expected&&all(a.window.decorView).filterIsInstance<TextView>().any{it.text.toString().startsWith("$expected row ")}}){(w as EpocCommandProvider).menuCommands().first{it.id=="chat.tab.next"}.action()}
++   }
++   repeat(repeats) {n->
++    // Counterbalance warm/invalidated ordering. The scan is deliberately not prewarmed.
++    val order=if(n%2==0)listOf("switch-warm","switch-invalidated")else listOf("switch-invalidated","switch-warm")
++    for(name in order) {
++     if(name=="switch-invalidated")store.receive("synthetic-0",JSONArray())
++     switch(name);settled()
++    }
++   }
++   repeat(repeats) {n->
++    val text="Offline queued sample $n";ui{(field("input") as EditText).setText(text)}
++    store.receive("synthetic-0",JSONArray())
++    draw("send-invalidated",ready={all(a.window.decorView).filterIsInstance<TextView>().any{it.text.toString()==text}}){(w as EpocCommandProvider).menuCommands().first{it.id=="chat.send"}.action()}
++    check(store.pending().any{it.optString("text")==text}){"Outbox lost local send"};settled()
++   }
++   repeat(repeats) {n->
++    val id=uiActive(w!!);val messages=JSONArray();for(k in 0 until 50)messages.put(JSONObject().put("id","burst-$n-$k").put("text","Offline incoming $n $k").put("author","Synthetic").put("created",100000L+n*50+k))
++    store.receive(id,messages)
++    draw("incoming-50-render",ready={all(a.window.decorView).filterIsInstance<TextView>().any{it.text.toString()=="Offline incoming $n 49"}}){invoke("render")}
++    val start=SystemClock.elapsedRealtimeNanos();settled();samples.put(JSONObject().put("name","unread-publication-after-draw").put("ms",(SystemClock.elapsedRealtimeNanos()-start)/1e6))
++   }
++   result.putString("result",JSONObject().put("conversations",count).put("rowsPerConversation",rows).put("samples",samples).put("frames",frames).toString())
++   ui{a.activate("System")};drain();store.close()
++   finish(Activity.RESULT_OK,result)
++  } catch(t:Throwable) {result.putString("error",android.util.Log.getStackTraceString(t));result.putString("partial",samples.toString());finish(Activity.RESULT_CANCELED,result)}
++  finally {frameThread.quitSafely()}
++ }
++ private fun uiActive(w:View):String=w.javaClass.getDeclaredField("active").apply{isAccessible=true}.get(w) as String
++}
+diff --git a/android/suite/src/profile/AndroidManifest.xml b/android/suite/src/profile/AndroidManifest.xml
+new file mode 100644
+index 0000000..3e93bd9
+--- /dev/null
++++ b/android/suite/src/profile/AndroidManifest.xml
+@@ -0,0 +1,3 @@
++<manifest xmlns:android="http://schemas.android.com/apk/res/android">
++ <application><profileable android:shell="true" /></application>
++</manifest>

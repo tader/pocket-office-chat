@@ -8,13 +8,16 @@ import android.widget.*
 import nl.tader.toolkit.*
 import java.util.Locale
 
+internal const val UNREAD_UNKNOWN=Int.MIN_VALUE
 internal fun unreadLabel(title:String,count:Int):String = when {
+ count == UNREAD_UNKNOWN -> "… $title"
  count == 0 -> title
  count == -2 -> "! $title"
  count < 0 -> "● $title"
  else -> "● $count  $title"
 }
 internal fun unreadDescription(title:String,count:Int):String = when {
+ count == UNREAD_UNKNOWN -> title + ", " + UiStyle.label("read status unknown", "leesstatus onbekend")
  count == 0 -> title
  count == -2 -> title + ", " + UiStyle.label("agent needs attention", "agent vraagt aandacht")
  count < 0 -> title + ", " + UiStyle.label("unread", "ongelezen")

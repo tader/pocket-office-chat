@@ -74,4 +74,41 @@ class ChatThreadUiTest{
   repeat(5){rows.addView(TextView(activity).apply{text="Older $it"},0,LinearLayout.LayoutParams(-1,50))}
   scroll.restore(150,false);layout();assertEquals(400,scroll.scrollY);assertFalse(scroll.followsLatest());activity.finish()
  }
+ @Test fun delayedMetadataCompletionCannotClearRemoteForcedUnread(){
+  LiveUpdates.active=false;LiveUpdates.ready=false
+  val activity=Robolectric.buildActivity(EpocActivity::class.java).setup().visible().get()
+  val store=ChatStore(activity);store.put("remote-force","Forced","Offline","human")
+  store.receive("remote-force",JSONArray().put(JSONObject().put("id","r1").put("text","Hello").put("created",1)))
+  activity.getSharedPreferences("chat-ui",0).edit().putString("tabs",JSONArray().put("remote-force").toString()).putString("active","remote-force").commit()
+  activity.open(ChatApp());val workspace=all(activity.window.decorView).first{it.javaClass.simpleName=="ChatWorkspace"}
+  val busy=workspace.javaClass.getDeclaredField("metadataBusy").apply{isAccessible=true};busy.setBoolean(workspace,true)
+  try{
+   store.markRead("remote-force",true);Shadows.shadowOf(Looper.getMainLooper()).idle()
+   val transcript=all(workspace).filterIsInstance<ChatTranscript>().single();transcript.onLatest?.invoke();Shadows.shadowOf(Looper.getMainLooper()).idle()
+   assertTrue(store.isForcedUnread("remote-force"))
+   workspace.javaClass.getDeclaredField("suppressRead").apply{isAccessible=true}.set(workspace,"remote-force");busy.setBoolean(workspace,false)
+   transcript.onLatest?.invoke();Shadows.shadowOf(Looper.getMainLooper()).idle();assertTrue(store.isForcedUnread("remote-force"))
+  }finally{activity.finish();store.close()}
+ }
+
+ @Test fun ordinaryReadResumesAfterMetadataWithoutAnotherScroll(){
+  LiveUpdates.active=false;LiveUpdates.ready=false
+  val activity=Robolectric.buildActivity(EpocActivity::class.java).setup().visible().get()
+  val store=ChatStore(activity);store.put("resume-read","Resume","Offline","human")
+  store.receive("resume-read",JSONArray().put(JSONObject().put("id","r1").put("text","Hello").put("created",1)))
+  activity.getSharedPreferences("chat-ui",0).edit().putString("tabs",JSONArray().put("resume-read").toString()).putString("active","resume-read").commit()
+  activity.open(ChatApp());val workspace=all(activity.window.decorView).first{it.javaClass.simpleName=="ChatWorkspace"}
+  val busy=workspace.javaClass.getDeclaredField("metadataBusy").apply{isAccessible=true};busy.setBoolean(workspace,true)
+  val root=View::class.java.getDeclaredMethod("getViewRootImpl").apply{isAccessible=true}.invoke(activity.window.decorView)
+  org.robolectric.shadow.api.Shadow.extract<org.robolectric.shadows.ShadowViewRootImpl>(root).callWindowFocusChanged(true)
+  try{
+   Shadows.shadowOf(Looper.getMainLooper()).idle();assertTrue(workspace.hasWindowFocus());all(workspace).filterIsInstance<ChatTranscript>().single().onLatest?.invoke();Shadows.shadowOf(Looper.getMainLooper()).idle();assertEquals(1,store.unread("resume-read"))
+   val complete=workspace.javaClass.getDeclaredMethod("metadataReadComplete").apply{isAccessible=true}
+   complete.invoke(workspace);busy.setBoolean(workspace,true)
+   Shadows.shadowOf(Looper.getMainLooper()).idle();assertEquals(1,store.unread("resume-read"))
+   assertNotNull(workspace.javaClass.getDeclaredField("deferredRead").apply{isAccessible=true}.get(workspace))
+   complete.invoke(workspace);Shadows.shadowOf(Looper.getMainLooper()).idle();assertEquals(0,store.unread("resume-read"))
+  }finally{activity.finish();store.close()}
+ }
+
 }

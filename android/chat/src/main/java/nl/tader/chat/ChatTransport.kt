@@ -23,7 +23,8 @@ class ChatTransport(context:Context){
  private val prefs=context.getSharedPreferences("chat-server",0)
  private val main=Handler(Looper.getMainLooper())
  private companion object { val worker=Executors.newSingleThreadExecutor();val directoryWorker=Executors.newSingleThreadExecutor();val activeWorker=Executors.newSingleThreadExecutor();val settingsLock=Any() }
- internal fun activeBinding()=settings()?.let{it.url+"\u0000"+it.token+"\u0000"+it.iv}?:""
+ internal fun withBinding(expected:String,action:()->Unit)=synchronized(settingsLock){require(activeBinding()==expected){"Binding changed"};action()}
+ internal fun activeBinding():String{val values=prefs.all;val url=values["url"] as? String?:"";val token=values["token"] as? String?:return "";return if(url.isEmpty())""else url+"\u0000"+token+"\u0000"+(values["iv"] as? String?:"")}
  /** Separate, bounded control IO: history/discovery cannot delay a tab release. */
  internal fun activeInterest(body:JSONObject,done:(Int,Long)->Unit){val snapshot=settings();activeWorker.execute{
   var status=0;var retry=0L
