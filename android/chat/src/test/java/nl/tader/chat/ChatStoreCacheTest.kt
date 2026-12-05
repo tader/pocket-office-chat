@@ -92,7 +92,7 @@ class ChatStoreCacheTest{
   try{UnreadDatabaseBinding.read(context,"",store);fail("Unconfigured legacy data adopted")}catch(_:IllegalArgumentException){}
   try{UnreadDatabaseBinding.read(context,"server-one",store);fail("Unverified populated legacy data adopted")}catch(_:IllegalArgumentException){}
   val key=java.security.MessageDigest.getInstance("SHA-256").digest("server-one".toByteArray()).joinToString(""){"%02x".format(it.toInt()and 255)}
-  context.getSharedPreferences("chat-unread-binding",0).edit().putString("owner",key).commit()
+  store.saveUnreadOwner(ChatStore.UnreadOwner(key))
   assertNotNull(UnreadDatabaseBinding.read(context,"server-one",store))
   try{UnreadDatabaseBinding.read(context,"server-two",store);fail("Old account data relabeled")}catch(_:IllegalArgumentException){}
  }

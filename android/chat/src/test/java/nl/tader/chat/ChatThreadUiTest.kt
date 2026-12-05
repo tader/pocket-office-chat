@@ -111,4 +111,24 @@ class ChatThreadUiTest{
   }finally{activity.finish();store.close()}
  }
 
+ @Test fun persistedBlockedBindingPreventsAutomaticReadsBeforeWorkerLoadsIt(){
+  LiveUpdates.active=false;LiveUpdates.ready=false
+  val activity=Robolectric.buildActivity(EpocActivity::class.java).setup().visible().get();val store=ChatStore(activity)
+  store.put("blocked-restart","Blocked","Offline","human");store.receive("blocked-restart",JSONArray().put(JSONObject().put("id","row").put("text","Retained").put("created",1)));store.markRead("blocked-restart",true)
+  UnreadDatabaseBinding.block(activity,store)
+  val field=UnreadDatabaseBinding::class.java.getDeclaredField("blocked").apply{isAccessible=true}
+  @Suppress("UNCHECKED_CAST") val memory=field.get(null) as MutableMap<String,Boolean>;memory.remove(activity.getDatabasePath("chat.sqlite").absolutePath)
+  assertFalse(UnreadDatabaseBinding.readsReady(activity))
+  activity.getSharedPreferences("chat-ui",0).edit().putString("tabs",JSONArray().put("blocked-restart").toString()).putString("active","blocked-restart").commit()
+  val workspaceClass=Class.forName("nl.tader.chat.ChatWorkspace")
+  val executor=workspaceClass.getDeclaredField("unreadWorker").apply{isAccessible=true}.get(null) as java.util.concurrent.ExecutorService
+  val entered=java.util.concurrent.CountDownLatch(1);val gate=java.util.concurrent.CountDownLatch(1)
+  executor.execute{entered.countDown();gate.await(5,java.util.concurrent.TimeUnit.SECONDS)};assertTrue(entered.await(5,java.util.concurrent.TimeUnit.SECONDS))
+  try{
+   activity.open(ChatApp());val workspace=all(activity.window.decorView).first{it.javaClass.simpleName=="ChatWorkspace"}
+   all(workspace).filterIsInstance<ChatTranscript>().single().onLatest?.invoke();Shadows.shadowOf(Looper.getMainLooper()).idle()
+   assertTrue(store.isForcedUnread("blocked-restart"));assertFalse(UnreadDatabaseBinding.readsReady(activity))
+  }finally{activity.finish();gate.countDown();executor.submit{}.get(5,java.util.concurrent.TimeUnit.SECONDS);Shadows.shadowOf(Looper.getMainLooper()).idle();store.close()}
+ }
+
 }
