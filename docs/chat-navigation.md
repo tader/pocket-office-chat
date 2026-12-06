@@ -84,3 +84,8 @@ app. Programmatic list layout does not resume following after First unread.
 Both composers keep the conversation visible instead of entering Android's
 fullscreen landscape text editor. Explicit navigation dismisses the software
 keyboard while preserving the draft and cursor.
+
+When a software keyboard leaves a very short window, Chat prioritizes the
+composer and temporarily folds away the tab/sidebar chrome and navigation bar.
+Dismiss the keyboard to use the touch navigation buttons; Ctrl+U and Ctrl+End
+remain available while typing and dismiss the keyboard when invoked.

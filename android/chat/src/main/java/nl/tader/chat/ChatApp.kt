@@ -218,6 +218,7 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
  private var sidebarMode=ConversationFilter.ALL
  private var sidebarRenderedActive=""
  private var wideNavigation=resources.configuration.screenWidthDp>=600
+ private var compactConversationTyping=false
  private var tabRevealGeneration=0
  private var tabsScroll:HorizontalScrollView?=null
  private var lastHeaderActive=""
@@ -386,7 +387,10 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
   var ancestor:android.view.ViewParent?=parent
   while(ancestor!=null){if(ancestor is EpocShell){val frame=android.graphics.Rect();getWindowVisibleDisplayFrame(frame)
    val ime=if(android.os.Build.VERSION.SDK_INT>=30)rootWindowInsets?.isVisible(android.view.WindowInsets.Type.ime())==true else conversationLegacyImeVisible(resources.displayMetrics.heightPixels,frame.height(),resources.displayMetrics.density)
-   ancestor.focusContent(tableOpen&&ime&&ancestor.height<dp(320));return
+   val shortKeyboard=ime&&ancestor.height<dp(320)
+   val compact=shortKeyboard&&!tableOpen
+   if(compactConversationTyping!=compact){compactConversationTyping=compact;handler.post{if(isAttachedToWindow)render()}}
+   ancestor.focusContent(shortKeyboard);return
   };ancestor=ancestor.parent}
  }
  private fun render(forceFollow:Boolean=false){
@@ -395,7 +399,7 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
   val oldScroll=if(renderedConversation==scope())scroll.position() else prefs.getInt("scroll:${scope()}",0)
   val follow=forceFollow||if(renderedConversation==scope())scroll.followsLatest() else prefs.getBoolean("follow:${scope()}",true)
   val directory=store.conversations();if(navigationDirectory!==directory){navigationDirectory=directory;navigationById=directory.associateBy{it.id}};val position=prefs.getString("position","top");val list=prefs.getBoolean("list",true)
-  val split=prefs.getBoolean("tableSplit",false)&&!tableOpen&&wideNavigation
+  val split=prefs.getBoolean("tableSplit",false)&&!tableOpen&&wideNavigation&&!compactConversationTyping
   val needsRecent=tableOpen||split
   val metadataVersion=listOf(directory,unreadSnapshots.version,needsRecent)
   if(navigationMetadataVersion!=metadataVersion){
@@ -406,7 +410,7 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
    }}
   }
   if(tableOpen||split){if(table.parent==null)area.addView(table,0,LayoutParams(dp(280),-1));table.layoutParams=(table.layoutParams as LinearLayout.LayoutParams).apply{width=if(tableOpen)0 else dp(280);weight=if(tableOpen)1f else 0f};val version=listOf(directory,active,unreadSnapshots.version,agentBadgeRevision);if(version!=tableVersion){tableVersion=version;table.update(directory,active,::unread,navigationRecent,navigationHistory,::navigationState)}}else if(area.childCount>0&&area.getChildAt(0) is ConversationTable)area.removeViewAt(0)
-  centre.visibility=if(tableOpen)GONE else VISIBLE;header.visibility=VISIBLE
+  centre.visibility=if(tableOpen)GONE else VISIBLE;header.visibility=if(compactConversationTyping)GONE else VISIBLE
   val nextHeader=listOf(directory,open.toList(),active,position,tableOpen)
   if(nextHeader!=headerState){
    val previousScroll=tabsScroll?.scrollX?:0;val previousWidth=tabsScroll?.width?:0;val activeChanged=lastHeaderActive!=active;lastHeaderActive=active
@@ -425,7 +429,7 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
     tabs.addOnLayoutChangeListener{_,_,_,_,_,_,_,_,_->revealActive()};tabs.post{revealActive()}
    }else{tabsScroll=null;lastHeaderActive="";header.addView(textButton(current()?.let{label(it)}?:"Chat"){choose()},LayoutParams(0,-1,1f))}
   }
-  sideScroll.descriptionUi("Chat zijpaneel");sideScroll.visibility=if(!tableOpen&&!split&&wideNavigation&&(position=="left"||list))VISIBLE else GONE;sideDivider.visibility=if(split||sideScroll.visibility==VISIBLE)VISIBLE else GONE
+  sideScroll.descriptionUi("Chat zijpaneel");sideScroll.visibility=if(!compactConversationTyping&&!tableOpen&&!split&&wideNavigation&&(position=="left"||list))VISIBLE else GONE;sideDivider.visibility=if(split||sideScroll.visibility==VISIBLE)VISIBLE else GONE
   val nextSidebar=listOf(directory,open.toList(),position,list,collection,store.membershipVersion(),active,unreadSnapshots.version,agentBadgeRevision,navigationHistory)
   if(sideScroll.visibility==VISIBLE&&nextSidebar!=sidebarState){
    sidebarState=nextSidebar
@@ -440,7 +444,8 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
   picker?.takeIf{it.dialog.isShowing}?.refreshUnread()
   val c=current();if(c?.kind=="agent")agentView()
   val agent=agentMode();for(i in 0 until centre.childCount){val child=centre.getChildAt(i);child.visibility=if((child===agents)==agent)VISIBLE else GONE};if(agent&&c!=null){agents!!.captureUnread(c,agentIdentities[c.id],store.isForcedUnread(c.id),checkpoint()!=null,boundaryKey());agents!!.activate(c);checkAgentRead()}
-  unreadNavigation.visibility=if(!agent&&c!=null&&!tableOpen)VISIBLE else GONE
+  agents?.compactTyping(compactConversationTyping)
+  unreadNavigation.visibility=if(!agent&&c!=null&&!tableOpen&&!compactConversationTyping)VISIBLE else GONE
   if(!agent&&c!=null)unreadNavigation.bind(unreadTarget(),transport.configured()&&(boundaryKey() in historyFailures||!cursors.containsKey(scope())||cursors[scope()]!=null)&&!UnreadDatabaseBinding.isBlocked(context))
   destination.textUi{c?.let{Ui.format("Aan: %1\$s",label(it))+(if(thread.isEmpty())""else Ui.format(" · Thread %1\$s",thread))}?:Ui.text("Kies een gesprek via Ctrl+K")};input.isEnabled=c!=null&&(c.kind!="agent"||agents?.inventoryReady==true)
   warning.textUi{historyErrors[scope()]?.let{Ui.errorText(it)}?:if(lastError.contains("401")||lastError.contains("403")||lastError.contains("migratie vereist"))Ui.errorText(lastError)else ""};warning.visibility=if(!agent&&warning.text.isNotEmpty())VISIBLE else GONE

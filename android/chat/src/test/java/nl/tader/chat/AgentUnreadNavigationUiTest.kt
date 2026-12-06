@@ -80,11 +80,23 @@ class AgentUnreadNavigationUiTest {
   makeVisible();workspace.older();drain();assertEquals(0,field("historyOffset").getInt(workspace));assertEquals(100,field("failedHistoryOffset").get(workspace))
   failHistory=false;workspace.older();drain();assertEquals(100,field("historyOffset").getInt(workspace));assertEquals(2,historyRequests.size);assertTrue(historyRequests.all{it.contains("offset=100")})
  }
+ @Test fun olderAfterFailedLatestMovesFromDisplayedPageTowardOlderHistory(){
+  makeVisible();field("historyOffset").setInt(workspace,100);snapshot();workspace.jumpLatest();drain()
+  assertEquals(100,field("historyOffset").getInt(workspace));assertTrue(historyRequests.last().contains("offset=0"))
+  workspace.older();drain();assertTrue(historyRequests.last().contains("offset=200"));assertEquals(100,field("historyOffset").getInt(workspace))
+ }
+ @Test fun olderAfterFailedNewerDoesNotRepeatTheNewerDirection(){
+  makeVisible();field("historyOffset").setInt(workspace,200);snapshot();workspace.executeCommand("chat.agent.newer");drain()
+  assertEquals(200,field("historyOffset").getInt(workspace));assertTrue(historyRequests.last().contains("offset=100"))
+  workspace.older();drain();assertTrue(historyRequests.last().contains("offset=300"))
+ }
  @Test fun nativeLayoutCannotResumeFollowAfterExplicitFirstUnreadNearTheTail(){
   workspace.captureUnread(conversation,setOf("message:newer"),false,true,"tail-dataset");snapshot()
   workspace.firstUnread();assertFalse(field("followLatest").getBoolean(workspace))
   val root=activity.window.decorView;root.measure(View.MeasureSpec.makeMeasureSpec(1920,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(1080,View.MeasureSpec.EXACTLY));root.layout(0,0,1920,1080);drain();snapshot()
-  assertFalse(field("followLatest").getBoolean(workspace));workspace.jumpLatest();assertTrue(field("followLatest").getBoolean(workspace))
+  assertFalse(field("followLatest").getBoolean(workspace))
+  val list=field("list").get(workspace) as ListView;list.requestFocus();list.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN,KeyEvent.KEYCODE_DPAD_UP));list.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP,KeyEvent.KEYCODE_DPAD_UP));snapshot()
+  assertFalse("A no-op direction key must not lend intent to the next layout",field("followLatest").getBoolean(workspace));workspace.jumpLatest();assertTrue(field("followLatest").getBoolean(workspace))
  }
  @Test fun responseNoLongerProjectedAsVisibleCannotBecomeTheUnreadDestination(){
   store.putHistory(source.scope("binding"),"session",JSONObject().put("page",JSONObject().put("pagination",JSONObject().put("offset",0)).put("data",JSONArray().put(JSONObject().put("id","newer").put("role","assistant").put("display_kind","reasoning").put("content","Hidden reasoning")))))

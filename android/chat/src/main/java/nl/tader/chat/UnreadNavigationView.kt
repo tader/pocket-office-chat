@@ -25,7 +25,7 @@ internal class UnreadNavigationView(context:Context,first:()->Unit,latest:()->Un
  private var canLoad=true
  init {
   orientation=VERTICAL
-  addView(LinearLayout(context).apply{addView(firstButton,LayoutParams(0,-2,1f));addView(latestButton,LayoutParams(0,-2,1f))},LayoutParams(-1,-2))
+  addView(LinearLayout(context).apply{isBaselineAligned=false;addView(firstButton,LayoutParams(0,-1,1f));addView(latestButton,LayoutParams(0,-1,1f))},LayoutParams(-1,-2))
   addView(status,LayoutParams(-1,-2))
   val min=(48*resources.displayMetrics.density).toInt();firstButton.minimumHeight=min;latestButton.minimumHeight=min
   Ui.watch(this,"unread-navigation-copy"){copy()}
