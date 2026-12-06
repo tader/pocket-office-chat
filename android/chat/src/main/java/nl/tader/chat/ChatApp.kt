@@ -76,6 +76,7 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
  private fun markAgentRead(c:Conversation,displayed:Set<String>)=AgentUnreadMonitor.markRead(c,displayed)
 
  private var navigationDirectory=emptyList<Conversation>()
+ private var navigationById=emptyMap<String,Conversation>()
  private var navigationHistory=emptySet<String>()
  private var navigationRecent=emptyMap<String,Long>()
  private var navigationMetadataVersion:List<Any?>?=null
@@ -148,17 +149,42 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
  private val localMessages=mutableMapOf<String,MutableList<JSONObject>>()
  private var headerState:List<Any?>?=null
  private var sidebarState:List<Any?>?=null
- private val sideItems=mutableMapOf<String,MutableList<TextView>>()
- private var sideBadgeRevision=-1L
- private var sideActive=""
+ private var sidebarRows=emptyList<Pair<Conversation,String>>()
+ private var sidebarShown=emptyList<Conversation>()
+ private val sidebarSelection=ConversationSelection()
+ private var sidebarElements=emptyList<Pair<Conversation?,String>>()
+ private var sidebarMode=ConversationFilter.ALL
+ private var sidebarRenderedActive=""
+ private var wideNavigation=resources.configuration.screenWidthDp>=600
+ private var tabRevealGeneration=0
+ private var tabsScroll:HorizontalScrollView?=null
+ private var lastHeaderActive=""
+ private val activeTabViews=mutableMapOf<String,View>()
  private var toolbarAvailable:Boolean?=null
  private var renderedMessages:List<JSONObject>?=null
  private var renderedQuery=""
  private companion object{val storage=java.util.concurrent.Executors.newSingleThreadExecutor();val unreadWorker=java.util.concurrent.Executors.newSingleThreadExecutor()}
  private val scroll=ChatTranscript(context).apply{addView(transcript)}
- private val header=NativeToolbar.row(context,emptyList(),available={prefs.getString("position","top")=="top"})
- private val sidebar=LinearLayout(context).apply{orientation=VERTICAL}
- private val sideScroll=ScrollView(context).apply{addView(sidebar)}
+ private val header=NativeToolbar.row(context,emptyList(),available={true}).apply{minimumHeight=dp(48)}
+ private val sidebarSearch=EditText(context).apply{imeOptions=android.view.inputmethod.EditorInfo.IME_ACTION_DONE or android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI;tag="chat.sidebar.search";UiStyle.bindText(this);setSingleLine(true);textSize=13f;minimumHeight=dp(48);hintUi("Zoek gesprekken");descriptionUi("Zoek gesprekken")}
+ private val sidebarFilters=ConversationFilterBar(context){sidebarMode=it;updateSidebar()}
+ private val sidebarList=ListView(context).apply{tag="chat.sidebar.list";divider=null;dividerHeight=0;choiceMode=ListView.CHOICE_MODE_SINGLE}
+ private val sidebarAdapter=object:BaseAdapter(){
+  override fun getCount()=sidebarElements.size
+  override fun getItem(position:Int)=sidebarElements[position].first
+  override fun getItemId(position:Int)=position.toLong()
+  override fun getViewTypeCount()=2
+  override fun getItemViewType(position:Int)=if(sidebarElements[position].first==null)0 else 1
+  override fun isEnabled(position:Int)=sidebarElements[position].first!=null
+  override fun areAllItemsEnabled()=false
+  override fun getView(position:Int,convert:View?,parent:ViewGroup):View{
+   val(c,section)=sidebarElements[position]
+   if(c==null)return (convert as? TextView?:TextView(context)).apply{textUi{if(section=="chat-empty")UiStyle.label("No conversations match these filters.","Geen gesprekken met deze filters.")else Ui.text(section).uppercase(Ui.locale())};textSize=11f;setTypeface(null,android.graphics.Typeface.BOLD);setPadding(dp(8),dp(8),dp(8),dp(4));UiStyle.watch(this,"chat-section-theme"){setTextColor(UiStyle.current().muted)}}
+   return (convert as? ConversationRowView?:ConversationRowView(context)).apply{bind(c,navigationState(c),c.id==active,(sidebarSearch.hasFocus()||sidebarList.hasFocus())&&c.id==sidebarSelection.id)}
+  }
+ }
+ private val sideScroll=LinearLayout(context).apply{orientation=VERTICAL;addView(sidebarSearch,LayoutParams(-1,-2));addView(sidebarFilters,LayoutParams(-1,-2));addView(sidebarList,LayoutParams(-1,0,1f))}
+ private val sidebarCollection by lazy{NativeToolbar.selector(context,baseCommands.first{it.id=="chat.collection.filter"}){if(collection.isEmpty())Ui.text("Alle gesprekken")+" ▾"else "$collection ▾"}}
  private var tableOpen=false
  private var tableVersion:List<Any?>?=null
  private val table by lazy { ConversationTable(context,open={activate(it)},nextUnread={nextUnread()}) }
@@ -212,19 +238,29 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
  )
 
  private val poll=object:Runnable{override fun run(){if(isAttachedToWindow&&windowVisibility==VISIBLE&&LiveUpdates.active&&transport.configured()){flush();syncMetadata();directory.refresh();if(!LiveUpdates.available||current()?.contract!=true)if(active.isNotEmpty())fetchMessages(active)};if(LiveUpdates.active)handler.postDelayed(this,15000)}}
- override fun onAttachedToWindow(){super.onAttachedToWindow();store.observeUnread(unreadObserver);unreadSnapshots.start(transport.activeBinding());AgentUnreadMonitor.observeReadErrors(agentReadError);AgentUnreadMonitor.observe(agentListener);render();post{if(active.isNotEmpty())input.requestFocus()else{isFocusableInTouchMode=true;requestFocus()}};if(LiveUpdates.active)handler.postDelayed(poll,15000);if(transport.configured()&&LiveUpdates.active)refresh(false)}
+ override fun onAttachedToWindow(){super.onAttachedToWindow();store.observeUnread(unreadObserver);unreadSnapshots.start(transport.activeBinding());AgentUnreadMonitor.observeReadErrors(agentReadError);AgentUnreadMonitor.observe(agentListener);render();post{if(active.isNotEmpty())focusComposer()else{isFocusableInTouchMode=true;requestFocus()}};if(LiveUpdates.active)handler.postDelayed(poll,15000);if(transport.configured()&&LiveUpdates.active)refresh(false)}
 
  private fun dp(n:Int)=(n*resources.displayMetrics.density+.5f).toInt()
  private fun current()=store.conversation(active)
  private fun label(c:Conversation)="${c.title} · ${c.source}"
- private fun listLabel(c:Conversation)=unreadLabel(label(c),unread(c))
+ private fun listLabel(c:Conversation)=conversationStateLabel(label(c),navigationState(c))
  init{
   orientation=VERTICAL;setBackgroundColor(EpocTheme().paper)
   val tabs=JSONArray(prefs.getString("tabs","[]"));for(i in 0 until tabs.length())if(store.conversation(tabs.optString(i))!=null)open+=tabs.getString(i)
-  active=prefs.getString("active","")?:"";if(active !in open)active=open.firstOrNull()?:"";tableOpen=active.isEmpty()
-  addView(header,LayoutParams(-1,dp(36)))
+  active=prefs.getString("active","")?:"";if(active !in open)active=open.firstOrNull()?:"";tableOpen=active.isEmpty();restoreThread()
+  addView(header,LayoutParams(-1,dp(48)))
+  sidebarList.adapter=sidebarAdapter
+  sidebarList.onItemClickListener=AdapterView.OnItemClickListener{_,_,position,_->sidebarElements.getOrNull(position)?.first?.let{activate(it.id)}}
+  sidebarList.onItemSelectedListener=object:AdapterView.OnItemSelectedListener{override fun onNothingSelected(parent:AdapterView<*>?){};override fun onItemSelected(parent:AdapterView<*>?,view:View?,position:Int,id:Long){sidebarElements.getOrNull(position)?.first?.let{sidebarSelection.select(it.id)};sidebarAdapter.notifyDataSetChanged()}}
+  sidebarSearch.setOnFocusChangeListener{_,_->highlightSidebar()}
+  sidebarList.setOnFocusChangeListener{_,_->sidebarAdapter.notifyDataSetChanged()}
+  UiStyle.watch(sidebarList,"sidebar-list-theme"){sidebarList.setBackgroundColor(UiStyle.current().paper);sidebarList.selector=android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT);sidebarAdapter.notifyDataSetChanged()}
+  sidebarSearch.addTextChangedListener(object:TextWatcher{override fun beforeTextChanged(s:CharSequence?,st:Int,c:Int,a:Int){};override fun onTextChanged(s:CharSequence?,st:Int,b:Int,c:Int){updateSidebar()};override fun afterTextChanged(s:Editable?){} })
+  sidebarSearch.setOnEditorActionListener{_,action,_->if(action==android.view.inputmethod.EditorInfo.IME_ACTION_DONE){sidebarShown.firstOrNull{it.id==sidebarSelection.id}?.let{activate(it.id)};true}else false}
+  sidebarSearch.setOnKeyListener{_,key,event->conversationSearchKey(key,event,{delta->sidebarSelection.move(sidebarShown.map{it.id},delta);highlightSidebar()}, {sidebarShown.firstOrNull{it.id==sidebarSelection.id}?.let{activate(it.id)}})}
   area.addView(sideScroll,LayoutParams(dp(prefs.getInt("sideWidth",230)),-1));area.addOnLayoutChangeListener { _, left, _, right, _, _, _, _, _ ->
-   val width=(right-left).coerceAtLeast(0); val desired=minOf(dp(prefs.getInt("sideWidth",230)), (width*.36f).toInt()).coerceAtLeast(0)
+   handler.post{if(isAttachedToWindow)updateNavigationChrome()}
+   val width=(right-left).coerceAtLeast(0);val wide=width>=dp(600);if(width>0&&wide!=wideNavigation){wideNavigation=wide;handler.post{if(isAttachedToWindow)render()}}; val desired=minOf(dp(prefs.getInt("sideWidth",230)), (width*.36f).toInt()).coerceAtLeast(0)
    if(width>0 && sideScroll.layoutParams.width!=desired){sideScroll.layoutParams=sideScroll.layoutParams.apply{this.width=desired}}
   };area.addView(sideDivider,LayoutParams(dp(1).coerceAtLeast(1),-1));centre.addView(ContentZoom(context,"Chat",scroll),LayoutParams(-1,0,1f))
   centre.addView(warning)
@@ -232,19 +268,25 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
   centre.addView(composer,LayoutParams(-1,-2).apply{setMargins(dp(6),dp(2),dp(6),dp(6))})
   scroll.onLatest={handler.post{if(!tableOpen&&isAttachedToWindow&&hasWindowFocus()&&active.isNotEmpty()&&!agentMode()&&suppressRead!=active&&!UnreadDatabaseBinding.isBlocked(context)&&!deferRead()&&store.markRead(active)){render();syncMetadata()}}};area.addView(centre,LayoutParams(0,-1,1f));addView(area,LayoutParams(-1,0,1f));loadDraft();render();UiStyle.watch(this,"chat-theme"){setBackgroundColor(UiStyle.current().paper);warning.setTextColor(UiStyle.current().ink)}
  }
- override fun onDetachedFromWindow(){store.removeUnreadObserver(unreadObserver);unreadSnapshots.stop();AgentUnreadMonitor.remove(agentListener);AgentUnreadMonitor.removeReadErrors(agentReadError);activeInterest.update(null,transport.activeBinding());directory.cancel();handler.removeCallbacks(saveDraft);handler.removeCallbacks(poll);persistDraft();super.onDetachedFromWindow()}
+ override fun onDetachedFromWindow(){picker?.dialog?.dismiss();store.removeUnreadObserver(unreadObserver);unreadSnapshots.stop();AgentUnreadMonitor.remove(agentListener);AgentUnreadMonitor.removeReadErrors(agentReadError);activeInterest.update(null,transport.activeBinding());directory.cancel();handler.removeCallbacks(saveDraft);handler.removeCallbacks(poll);persistDraft();super.onDetachedFromWindow()}
  fun cycle(back:Boolean){if(open.isNotEmpty()){val p=open.indexOf(active).coerceAtLeast(0);activate(open[(p+(if(back)open.size-1 else 1))%open.size])}}
- private fun persistDraft(){if(agentMode())return;if(active.isNotEmpty()&&!changing){val draft=Triple(scope(),input.text.toString(),input.selectionStart.coerceAtLeast(0));if(draft!=savedDraft||draft.first in failedDrafts){draftCache[draft.first]=draft.second to draft.third;savedDraft=draft;val version=(draftVersions[draft.first]?:0L)+1;draftVersions[draft.first]=version;storage.execute{try{store.saveDraft(draft.first,draft.second,draft.third);handler.post{if(draftVersions[draft.first]==version)failedDrafts.remove(draft.first)}}catch(e:Exception){handler.post{if(draftVersions[draft.first]==version){failedDrafts.add(draft.first);if(savedDraft==draft)savedDraft=null};host.error(e.message?:"Concept kon niet worden opgeslagen")}}}};if(renderedConversation==scope())prefs.edit().putInt("scroll:${scope()}",scroll.position()).putBoolean("follow:${scope()}",scroll.followsLatest()).apply()}}
+ private fun persistDraft(){if(agentMode())return;saveThread();if(active.isNotEmpty()&&!changing){val draft=Triple(scope(),input.text.toString(),input.selectionStart.coerceAtLeast(0));if(draft!=savedDraft||draft.first in failedDrafts){draftCache[draft.first]=draft.second to draft.third;savedDraft=draft;val version=(draftVersions[draft.first]?:0L)+1;draftVersions[draft.first]=version;storage.execute{try{store.saveDraft(draft.first,draft.second,draft.third);handler.post{if(draftVersions[draft.first]==version)failedDrafts.remove(draft.first)}}catch(e:Exception){handler.post{if(draftVersions[draft.first]==version){failedDrafts.add(draft.first);if(savedDraft==draft)savedDraft=null};host.error(e.message?:"Concept kon niet worden opgeslagen")}}}};if(renderedConversation==scope())prefs.edit().putInt("scroll:${scope()}",scroll.position()).putBoolean("follow:${scope()}",scroll.followsLatest()).apply()}}
  override fun onWindowFocusChanged(focused:Boolean){if(!focused){handler.removeCallbacks(saveDraft);persistDraft()};super.onWindowFocusChanged(focused);visibleInterest()}
  private var tableBackUp=false
- override fun dispatchKeyEvent(event:KeyEvent):Boolean {if(event.keyCode in listOf(KeyEvent.KEYCODE_ESCAPE,KeyEvent.KEYCODE_BACK)){if(event.action==KeyEvent.ACTION_DOWN&&tableOpen&&active.isNotEmpty()){tableOpen=false;tableBackUp=true;render();focusComposer();return true};if(event.action==KeyEvent.ACTION_UP&&tableBackUp){tableBackUp=false;return true}};return super.dispatchKeyEvent(event)}
+ override fun dispatchKeyEvent(event:KeyEvent):Boolean {if(event.keyCode in listOf(KeyEvent.KEYCODE_ESCAPE,KeyEvent.KEYCODE_BACK)){if(event.action==KeyEvent.ACTION_DOWN&&(tableOpen||sidebarSearch.hasFocus())&&active.isNotEmpty()){tableOpen=false;tableBackUp=true;render();focusComposer();return true};if(event.action==KeyEvent.ACTION_UP&&tableBackUp){tableBackUp=false;return true}};return super.dispatchKeyEvent(event)}
  override fun onWindowVisibilityChanged(visibility:Int){super.onWindowVisibilityChanged(visibility);if(isAttachedToWindow)visibleInterest()}
  override fun onVisibilityChanged(changedView:View,visibility:Int){super.onVisibilityChanged(changedView,visibility);if(isAttachedToWindow)visibleInterest()}
+ private fun restoreThread(){
+  val c=store.conversation(active)
+  thread=if(c?.kind!="agent"&&c?.contract==true)prefs.getString("thread:$active","").orEmpty()else ""
+  replyTo=if(thread.isNotEmpty())prefs.getString("replyTo:$active","").orEmpty()else ""
+ }
+ private fun saveThread(){if(active.isNotEmpty()&&!agentMode())prefs.edit().putString("thread:$active",thread).putString("replyTo:$active",replyTo).apply()}
  private fun persistTabs(){prefs.edit().putString("tabs",JSONArray(open).toString()).putString("active",active).apply()}
  private fun loadDraft(){if(agentMode())return;changing=true;val(text,cursor)=draftCache.getOrPut(scope()){store.draft(scope())};input.setText(text);input.setSelection(cursor.coerceIn(0,text.length));savedDraft=Triple(scope(),text,input.selectionStart);changing=false}
  private fun focusComposer(){if(agentMode())agents?.focusComposer()else input.requestFocus()}
- private fun activate(id:String){agents?.suspendWork();persistDraft();if(id !in open)open+=id;active=id;tableOpen=false;suppressRead="";thread="";replyTo="";loadDraft();query="";persistTabs();render();fetchMessages(id);focusComposer()}
- fun closeTab(){agents?.suspendWork();persistDraft();val p=open.indexOf(active);open.remove(active);active=open.getOrNull(p.coerceAtMost(open.size-1))?:"";thread="";replyTo="";loadDraft();persistTabs();render()}
+ private fun activate(id:String){if(id==active){persistDraft();tableOpen=false;render();focusComposer();return};agents?.suspendWork();persistDraft();if(id !in open)open+=id;active=id;tableOpen=false;suppressRead="";restoreThread();loadDraft();query="";persistTabs();render();fetchMessages(id);focusComposer()}
+ fun closeTab(){agents?.suspendWork();persistDraft();val p=open.indexOf(active);open.remove(active);active=open.getOrNull(p.coerceAtMost(open.size-1))?:"";restoreThread();loadDraft();persistTabs();render()}
  private fun textButtonUi(source:String,action:()->Unit)=textButton(Ui.text(source),action).apply{textUi(source)}
  private fun textButton(text:String,action:()->Unit)=TextView(context).apply{
   this.text=text;textSize=13f;setPadding(dp(8),dp(6),dp(8),dp(6));minHeight=dp(32);gravity=Gravity.CENTER_VERTICAL
@@ -260,12 +302,37 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
    }
   };setOnClickListener{action()}
  }
+ private fun updateSidebar(){
+  val candidates=sidebarRows.filter{conversationMatches(it.first,sidebarSearch.text.toString())}
+  val shown=candidates.filter{sidebarMode.includes(navigationState(it.first))}
+  sidebarShown=shown.map{it.first};sidebarSelection.reconcile(sidebarShown.map{it.id},active)
+  val activeChanged=sidebarRenderedActive!=active;if(activeChanged&&sidebarShown.any{it.id==active})sidebarSelection.select(active);sidebarRenderedActive=active
+  sidebarFilters.update(sidebarMode,candidates.map{navigationState(it.first)})
+  val elements=mutableListOf<Pair<Conversation?,String>>();var group=""
+  shown.forEach{(c,section)->if(section!=group){group=section;elements+=null to section};elements+=c to section}
+  if(shown.isEmpty())elements+=null to "chat-empty"
+  sidebarElements=elements;sidebarAdapter.notifyDataSetChanged();highlightSidebar(activeChanged)
+ }
+ private fun highlightSidebar(reveal:Boolean=false){
+  val at=sidebarElements.indexOfFirst{it.first?.id==sidebarSelection.id}
+  if(at>=0){sidebarList.setItemChecked(at,true);if(reveal||sidebarSearch.hasFocus()||sidebarList.hasFocus())sidebarList.setSelection(at)}
+  sidebarAdapter.notifyDataSetChanged()
+ }
+ private fun updateNavigationChrome(){
+  if(!isAttachedToWindow||host.activity.isFinishing||host.activity.isDestroyed)return
+  var ancestor:android.view.ViewParent?=parent
+  while(ancestor!=null){if(ancestor is EpocShell){val frame=android.graphics.Rect();getWindowVisibleDisplayFrame(frame)
+   val ime=if(android.os.Build.VERSION.SDK_INT>=30)rootWindowInsets?.isVisible(android.view.WindowInsets.Type.ime())==true else conversationLegacyImeVisible(resources.displayMetrics.heightPixels,frame.height(),resources.displayMetrics.density)
+   ancestor.focusContent(tableOpen&&ime&&ancestor.height<dp(320));return
+  };ancestor=ancestor.parent}
+ }
  private fun render(forceFollow:Boolean=false){
+  updateNavigationChrome()
   unreadSnapshots.refresh(transport.activeBinding())
   val oldScroll=if(renderedConversation==scope())scroll.position() else prefs.getInt("scroll:${scope()}",0)
   val follow=forceFollow||if(renderedConversation==scope())scroll.followsLatest() else prefs.getBoolean("follow:${scope()}",true)
-  val directory=store.conversations();navigationDirectory=directory;val position=prefs.getString("position","top");val list=prefs.getBoolean("list",true)
-  val split=prefs.getBoolean("tableSplit",false)&&!tableOpen
+  val directory=store.conversations();if(navigationDirectory!==directory){navigationDirectory=directory;navigationById=directory.associateBy{it.id}};val position=prefs.getString("position","top");val list=prefs.getBoolean("list",true)
+  val split=prefs.getBoolean("tableSplit",false)&&!tableOpen&&wideNavigation
   val needsRecent=tableOpen||split
   val metadataVersion=listOf(directory,unreadSnapshots.version,needsRecent)
   if(navigationMetadataVersion!=metadataVersion){
@@ -276,24 +343,38 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
    }}
   }
   if(tableOpen||split){if(table.parent==null)area.addView(table,0,LayoutParams(dp(280),-1));table.layoutParams=(table.layoutParams as LinearLayout.LayoutParams).apply{width=if(tableOpen)0 else dp(280);weight=if(tableOpen)1f else 0f};val version=listOf(directory,active,unreadSnapshots.version,agentBadgeRevision);if(version!=tableVersion){tableVersion=version;table.update(directory,active,::unread,navigationRecent,navigationHistory,::navigationState)}}else if(area.childCount>0&&area.getChildAt(0) is ConversationTable)area.removeViewAt(0)
-  centre.visibility=if(tableOpen)GONE else VISIBLE;header.visibility=if(tableOpen)GONE else VISIBLE
-  val nextHeader=listOf(directory,open.toList(),active,position,unreadSnapshots.version,agentBadgeRevision)
+  centre.visibility=if(tableOpen)GONE else VISIBLE;header.visibility=VISIBLE
+  val nextHeader=listOf(directory,open.toList(),active,position,tableOpen)
   if(nextHeader!=headerState){
-   headerState=nextHeader;header.removeAllViews();Ui.watch(header,"tabs-description"){header.contentDescription=Ui.format("Chat tabs %1\$s",Ui.text(when(position){"left"->"Links";"hidden"->"Tabs verborgen";else->"Tabs boven"}))}
-   if(position=="top"){val row=LinearLayout(context);open.forEach{id->store.conversation(id)?.let{c->val cmd=menuCommands().first{it.id=="chat.tab.$id"}.copy(label=unreadDescription(label(c),unread(c)));row.addView(NativeToolbar.selector(context,cmd){listLabel(c)}.apply{setSingleLine(true);ellipsize=android.text.TextUtils.TruncateAt.END},LayoutParams(dp(185),dp(32)))}};header.addView(HorizontalScrollView(context).apply{isHorizontalScrollBarEnabled=false;addView(row)},LayoutParams(-1,-1))}else header.addView(textButton(current()?.let{label(it)}?:"Chat"){choose()},LayoutParams(-1,-1))
+   val previousScroll=tabsScroll?.scrollX?:0;val previousWidth=tabsScroll?.width?:0;val activeChanged=lastHeaderActive!=active;lastHeaderActive=active
+   headerState=nextHeader;header.removeAllViews();activeTabViews.clear();val reveal=++tabRevealGeneration
+   Ui.watch(header,"tabs-description"){header.contentDescription=Ui.format("Chat tabs %1\$s",Ui.text(when(position){"left"->"Links";"hidden"->"Tabs verborgen";else->"Tabs boven"}))}
+   header.addView(textButton(""){if(tableOpen&&active.isNotEmpty()){tableOpen=false;render();focusComposer()}else choose()}.apply{tag="chat.navigation.back";minHeight=dp(48);textUi{if(tableOpen&&active.isNotEmpty())UiStyle.label("Back","Terug")else UiStyle.label("Chats","Gesprekken")};contentDescription=if(tableOpen&&active.isNotEmpty())UiStyle.label("Return to conversation, Esc","Terug naar gesprek, Esc")else UiStyle.label("Find conversations, Ctrl+K","Gesprekken zoeken, Ctrl+K")},LayoutParams(dp(96),-1))
+   if(position=="top"){
+    val row=LinearLayout(context)
+    open.forEach{id->store.conversation(id)?.let{c->val cmd=menuCommands().first{it.id=="chat.tab.$id"}.copy(label=unreadDescription(label(c),unread(c)));val tab=NativeToolbar.selector(context,cmd){listLabel(c)}.apply{setSingleLine(true);ellipsize=android.text.TextUtils.TruncateAt.END;minimumHeight=dp(48);tag="chat.open.tab.$id"};activeTabViews[id]=tab;row.addView(tab,LayoutParams(dp(185),-1))}}
+    val tabs=HorizontalScrollView(context).apply{isHorizontalScrollBarEnabled=true;addView(row)};tabsScroll=tabs;header.addView(tabs,LayoutParams(0,-1,1f))
+    var initial=true;var measuredWidth=previousWidth
+    fun revealActive(){if(reveal!=tabRevealGeneration||tabs.width<=0)return;val resized=tabs.width!=measuredWidth
+     if(resized||initial&&activeChanged)activeTabViews[active]?.let{tabs.scrollTo((it.left-(tabs.width-it.width)/2).coerceAtLeast(0),0)}else if(initial)tabs.scrollTo(previousScroll,0)
+     measuredWidth=tabs.width;initial=false
+    }
+    tabs.addOnLayoutChangeListener{_,_,_,_,_,_,_,_,_->revealActive()};tabs.post{revealActive()}
+   }else{tabsScroll=null;lastHeaderActive="";header.addView(textButton(current()?.let{label(it)}?:"Chat"){choose()},LayoutParams(0,-1,1f))}
   }
-  sideScroll.descriptionUi("Chat zijpaneel");sideScroll.visibility=if(!tableOpen&&!split&&(position=="left"||list))VISIBLE else GONE;sideDivider.visibility=if(split||sideScroll.visibility==VISIBLE)VISIBLE else GONE
-  val nextSidebar=listOf(directory,open.toList(),position,list,collection,store.membershipVersion())
+  sideScroll.descriptionUi("Chat zijpaneel");sideScroll.visibility=if(!tableOpen&&!split&&wideNavigation&&(position=="left"||list))VISIBLE else GONE;sideDivider.visibility=if(split||sideScroll.visibility==VISIBLE)VISIBLE else GONE
+  val nextSidebar=listOf(directory,open.toList(),position,list,collection,store.membershipVersion(),active,unreadSnapshots.version,agentBadgeRevision,navigationHistory)
   if(sideScroll.visibility==VISIBLE&&nextSidebar!=sidebarState){
-   sidebarState=nextSidebar;sidebar.removeAllViews();sideItems.clear()
-   fun item(c:Conversation){val v=textButton(listLabel(c)){activate(c.id)}.apply{contentDescription=unreadDescription(label(c),unread(c))};sideItems.getOrPut(c.id){mutableListOf()}.add(v);sidebar.addView(v)}
-   fun section(label:String){val heading=TextView(context).apply{textUi{Ui.text(label).uppercase(Ui.locale())};textSize=11f;setTypeface(null,android.graphics.Typeface.BOLD);setPadding(dp(6),dp(9),dp(6),dp(3));isFocusable=false;UiStyle.watch(this,"chat-section-theme"){setTextColor(UiStyle.current().muted)}};sidebar.addView(heading)}
-   if(position=="left"){section("Open gesprekken");open.forEach{id->store.conversation(id)?.let{item(it)}}}
-   if(list){sidebar.addView(NativeToolbar.selector(context,baseCommands.first{it.id=="chat.collection.filter"}){if(collection.isEmpty())Ui.text("Alle gesprekken")+" ▾"else "$collection ▾"},LayoutParams(-1,dp(36)));var pinned=false;var recent=false;val members=if(collection.isEmpty())null else store.collectionMembers(collection);directory.filter{members==null||it.id in members}.forEach{c->if(c.pinned&&!pinned){section("★ Vast");pinned=true};if(!c.pinned&&!recent){section("Recent");recent=true};item(c)}}
-   sideActive="";sideItems.values.flatten().forEach{it.isSelected=false}
+   sidebarState=nextSidebar
+   val members=if(collection.isEmpty())null else store.collectionMembers(collection)
+   val allowed=directory.filter{members==null||it.id in members};val opened=if(position=="left")open.mapNotNull{id->navigationById[id]}else emptyList()
+   sidebarRows=opened.map{it to "Open gesprekken"}+(if(list)allowed.filter{c->opened.none{it.id==c.id}}.map{it to if(it.pinned)"★ Vast"else "Recent"}else emptyList())
+   if(sidebarCollection.parent==null)sideScroll.addView(sidebarCollection,2,LayoutParams(-1,dp(48)))
+   sidebarCollection.visibility=if(list)VISIBLE else GONE
+   updateSidebar()
   }
-  if(sideActive!=active){sideItems[sideActive]?.forEach{it.isSelected=false};sideItems[active]?.forEach{it.isSelected=true};sideActive=active}
-  if(sideBadgeRevision!=unreadSnapshots.version+agentBadgeRevision){sideBadgeRevision=unreadSnapshots.version+agentBadgeRevision;picker?.refreshUnread();sideItems.forEach{(id,views)->store.conversation(id)?.let{val text=listLabel(it);views.forEach{v->if(v.text.toString()!=text)v.text=text;v.contentDescription=unreadDescription(label(it),unread(it))}}}}
+
+  picker?.takeIf{it.dialog.isShowing}?.refreshUnread()
   val c=current();if(c?.kind=="agent")agentView()
   val agent=agentMode();for(i in 0 until centre.childCount){val child=centre.getChildAt(i);child.visibility=if((child===agents)==agent)VISIBLE else GONE};if(agent&&c!=null){agents!!.activate(c);checkAgentRead()}
   destination.textUi{c?.let{Ui.format("Aan: %1\$s",label(it))+(if(thread.isEmpty())""else Ui.format(" · Thread %1\$s",thread))}?:Ui.text("Kies een gesprek via Ctrl+K")};input.isEnabled=c!=null&&(c.kind!="agent"||agents?.inventoryReady==true)
@@ -305,8 +386,8 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
   else{scroll.removeView(transcript);transcript=LinearLayout(context).apply{orientation=VERTICAL};scroll.addView(transcript);transcript.addView(textButtonUi(if(transport.configured())"Open een gesprek via Nieuw, of kies een gesprek met Ctrl+K. Gesprekken van alle bronnen verschijnen hier." else "Verbind met je eigen server via Extra → Server instellen. Gesprekken van alle bronnen verschijnen hier."){if(transport.configured())newConversation()else configure()})}
   renderedConversation=scope();renderedMessages=messages;renderedQuery=query;if(restore)scroll.restore(oldScroll,follow)
   }
-  val available=position=="top";if(toolbarAvailable!=available){toolbarAvailable=available;var ancestor:android.view.ViewParent?=header.parent;while(ancestor!=null){if(ancestor is EpocShell){ancestor.update();break};ancestor=ancestor.parent}}
-  NativeToolbar.refresh(header);composer.refresh();visibleInterest()
+  val available=true;if(toolbarAvailable!=available){toolbarAvailable=available;var ancestor:android.view.ViewParent?=header.parent;while(ancestor!=null){if(ancestor is EpocShell){ancestor.update();break};ancestor=ancestor.parent}}
+  NativeToolbar.refresh(header);activeTabViews.forEach{(id,view)->navigationById[id]?.let{c->(view as?TextView)?.apply{text=listLabel(c);contentDescription=conversationStateDescription(label(c),navigationState(c))}}};composer.refresh();visibleInterest()
  }
  private fun send(){if(agentMode()){agents!!.executeCommand("chat.send");return};if(current()?.kind=="agent"&&agents?.inventoryReady!=true)return;val c=current()?:return;if(!c.enabled||!c.canSend){host.error("Versturen is niet toegestaan voor deze bron.");return};val text=input.text.toString();if(text.isBlank())return;handler.removeCallbacks(saveDraft);val conversation=c.id;val selectedThread=thread;val selectedReply=replyTo;val key=scope();val op=java.util.UUID.randomUUID().toString();val row=JSONObject().put("id",op).put("text",text).put("state","queued").put("isOwn",true).put("created",System.currentTimeMillis());localMessages.getOrPut(key){mutableListOf()}.add(row);changing=true;input.setText("");changing=false;draftCache[key]="" to 0;savedDraft=Triple(key,"",0);render(forceFollow=true);storage.execute{try{store.queue(conversation,text,selectedThread,selectedReply,op);handler.post{localMessages[key]?.remove(row);if(isAttachedToWindow){render();flush()}}}catch(e:Exception){handler.post{localMessages[key]?.remove(row);val previous=if(scope()==key&&!agentMode())input.text.toString() else draftCache[key]?.first.orEmpty();if(previous.isEmpty()){draftCache[key]=text to text.length;if(scope()==key&&!agentMode()&&input.text.isEmpty()){changing=true;input.setText(text);input.setSelection(text.length);changing=false;savedDraft=null;persistDraft()}else{storage.execute{try{store.saveDraft(key,text,text.length)}catch(failure:Exception){handler.post{host.error(failure.message?:"Concept kon niet worden opgeslagen")}}}}}else{val failed=JSONObject().put("id",op).put("text",text).put("state","rejected").put("uiStatus","local_save_failed").put("isOwn",true).put("created",row.optLong("created"));localMessages.getOrPut(key){mutableListOf()}.add(failed);storage.execute{try{store.saveFailed(conversation,text,selectedThread,selectedReply,op,row.optLong("created"));handler.post{localMessages[key]?.remove(failed);if(isAttachedToWindow)render()}}catch(_:Exception){/* Keep the selectable text visible while storage is unavailable. */}}};if(isAttachedToWindow)render();host.error(e.message?:"Bericht kon niet lokaal worden opgeslagen")}}}}
  private fun recordReceipt(id:String,status:String,remote:String?){inFlight.add(id);pendingReceipts[id]=PendingReceipt(status,remote);persistReceipt(id)}
@@ -347,7 +428,7 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
   transport.request(path,null,{v->storage.execute{try{val rows=v.optJSONArray("messages")?:JSONArray();store.receive(id,rows);handler.post{fetching.remove(key);readAfter.remove(key);historyErrors.remove(key);val next=v.optString("nextCursor").takeUnless{it.isEmpty()||it=="null"};if(older||key !in cursors)cursors[key]=next;if(older)limits[key]=(limits[key]?:100)+rows.length();if(active==id&&thread==selectedThread&&isAttachedToWindow){val y=scroll.position();val height=transcript.height;if(older)scroll.preservePrepend(y,height);render();if(!older&&!tableOpen&&scroll.followsLatest()&&hasWindowFocus()&&suppressRead!=id&&!UnreadDatabaseBinding.isBlocked(context)&&!deferRead()){store.markRead(id);syncMetadata()}}}}catch(e:Exception){handler.post{fetching.remove(key);lastError=e.message?:"Lokale opslag";historyErrors[key]=lastError;if(active==id)render()}}}},{fetching.remove(key);readAfter[key]=SystemClock.elapsedRealtime()+60000;historyErrors[key]=it;lastError=it;if(active==id)render()})
  }
  fun older(){if(agentMode()){agents!!.older();return};val key=scope();if(active.isEmpty())return;if(key !in cursors){fetchMessages(active);return};if(cursors[key]==null){host.error("Geen oudere berichten beschikbaar bij deze bron.");return};fetchMessages(active,true)}
- fun reply(){val c=current()?:return;if(!c.contract||!c.canSend){host.error("Threads zijn niet beschikbaar voor dit gesprek.");return};val messages=store.messages(active,thread,limits[scope()]?:100).filter{it.optString("remoteId").isNotEmpty()&&(c.conversationKind=="channel"||it.optString("threadId").isNotEmpty())};if(messages.isEmpty()){host.error("Deze bron biedt voor de geladen berichten geen threads aan.");return};EpocDialogBuilder(context).titleUi("Antwoord in thread").setItems(messages.map{it.optString("text").take(100)}.toTypedArray()){_,n->val m=messages[n];persistDraft();replyTo=m.getString("remoteId");thread=m.optString("threadId").ifEmpty{replyTo};loadDraft();render();fetchMessages(c.id);input.requestFocus()}.negativeUi("Annuleren",null).showUi()}
+ fun reply(){val c=current()?:return;if(!c.contract||!c.canSend){host.error("Threads zijn niet beschikbaar voor dit gesprek.");return};val messages=store.messages(active,thread,limits[scope()]?:100).filter{it.optString("remoteId").isNotEmpty()&&(c.conversationKind=="channel"||it.optString("threadId").isNotEmpty())};if(messages.isEmpty()){host.error("Deze bron biedt voor de geladen berichten geen threads aan.");return};EpocDialogBuilder(context).titleUi("Antwoord in thread").setItems(messages.map{it.optString("text").take(100)}.toTypedArray()){_,n->val m=messages[n];persistDraft();replyTo=m.getString("remoteId");thread=m.optString("threadId").ifEmpty{replyTo};saveThread();loadDraft();render();fetchMessages(c.id);input.requestFocus()}.negativeUi("Annuleren",null).showUi()}
  private fun chooseReaction(){
   val conversation=current()?:return
   withReactionCapability(conversation.id){chooseReactionMessage(conversation.id)}
@@ -391,7 +472,7 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
   val request=JSONObject().put("opId",java.util.UUID.randomUUID().toString()).put("conversationId",conversation).put("messageId",message.getString("remoteId")).put("emoji",emoji).put("remove",remove)
   transport.request("/v1/chat/reactions",request,{r->reactionPending.remove(target);if(isAttachedToWindow)render();when(r.optString("status")){"accepted"->fetchMessages(conversation);"rejected"->host.error(when(r.optString("code")){"unsupported","not_found"->"De chatdienst ondersteunt deze reactie op dit bericht niet.";"permission_denied"->"Geen toestemming om hier te reageren.";"invalid_request"->"Deze reactie wordt niet ondersteund door de chatdienst.";else->"Reactie geweigerd door de dienst."});else->host.error("Reactie onzeker; controleer de chatdienst voordat je opnieuw reageert.")}},{reactionPending.remove(target);if(isAttachedToWindow)render();host.error("Reactie niet bevestigd; controleer de chatdienst voordat je opnieuw reageert.")})
  }
- fun leaveThread(){if(thread.isEmpty())return;persistDraft();thread="";replyTo="";loadDraft();render();fetchMessages(active)}
+ fun leaveThread(){if(thread.isEmpty())return;persistDraft();thread="";replyTo="";saveThread();loadDraft();render();fetchMessages(active)}
  fun markUnread(){if(active.isNotEmpty()){suppressRead=active;store.markRead(active,true);render();syncMetadata()}}
 
  private fun clipboardText():String=(context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager)?.primaryClip?.takeIf{it.itemCount>0}?.getItemAt(0)?.let{it.text?.toString()?:it.uri?.toString()}.orEmpty()
@@ -407,7 +488,7 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
   val checking=rows.any{navigationState(it).unread==null}
   EpocNotifications.show(context,UiStyle.label(if(checking)"No other known unread conversations. Some read states are unknown." else "No other unread conversations.",if(checking)"Geen andere bekende ongelezen gesprekken. Sommige leesstatussen zijn onbekend." else "Geen andere ongelezen gesprekken."),key="chat-unread-navigation",app="Chat")
  }
- fun choose(source:JSONObject?=null){if(source==null){showNavigator(ConversationFilter.ALL);return};if(source.optString("transport")=="hermes-rest-v1"){agentView().openSource(source);return};if(picker?.dialog?.isShowing==true)return;choosingSource=source.getString("id");val choice=picker?:ConversationPicker(context,store.conversations(),{activate(it)},{choosingSource=null},{directory.refresh(force=true,sourceId=choosingSource)},{id->store.conversation(id)?.let{unread(it)}?:0}).also{picker=it};choice.update(store.conversations());choice.directoryStatus(directory.message);Ui.watch(choice.dialog.window!!.decorView,"directory-status"){choice.directoryStatus(directory.message)};choice.show(choosingSource,source.optString("label"));directory.refresh(sourceId=choosingSource)}
+ fun choose(source:JSONObject?=null){if(source==null){showNavigator(ConversationFilter.ALL);return};if(source.optString("transport")=="hermes-rest-v1"){agentView().openSource(source);return};if(picker?.dialog?.isShowing==true)return;choosingSource=source.getString("id");val choice=picker?:ConversationPicker(context,store.conversations(),{activate(it)},{choosingSource=null;focusComposer()},{directory.refresh(force=true,sourceId=choosingSource)},{id->navigationById[id]?.let{unread(it)}?:UNREAD_UNKNOWN},{id->navigationById[id]?.let{navigationState(it)}?:ConversationReadState(UNREAD_UNKNOWN,null)},{active}).also{picker=it};choice.update(store.conversations());choice.directoryStatus(directory.message);Ui.watch(choice.dialog.window!!.decorView,"directory-status"){choice.directoryStatus(directory.message)};choice.show(choosingSource,source.optString("label"));directory.refresh(sourceId=choosingSource)}
 
 
  private fun openRemote(c:JSONObject){store.put(c);activate(c.getString("id"))}

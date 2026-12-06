@@ -18,7 +18,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk=[27],qualifiers="land-xhdpi")
+@Config(sdk=[27],qualifiers="w960dp-h480dp-land-xhdpi")
 class ChatNavigationTest{
  private lateinit var activity:EpocActivity
  private lateinit var store:ChatStore
@@ -36,25 +36,28 @@ class ChatNavigationTest{
  }
  @After fun cleanup(){PopupRegistry.active().forEach{it.dismiss()};store.close();activity.finish();shadowOf(Looper.getMainLooper()).idle();all(activity.window.decorView).filter{it.javaClass.simpleName=="ChatWorkspace"}.forEach{v->(v.javaClass.getDeclaredField("store").apply{isAccessible=true}.get(v) as ChatStore).close()}}
  private fun all(v:View):List<View> = listOf(v)+(if(v is ViewGroup)(0 until v.childCount).flatMap{all(v.getChildAt(it))}else emptyList())
- private fun layout(){shadowOf(Looper.getMainLooper()).idle();val v=activity.window.decorView;v.measure(View.MeasureSpec.makeMeasureSpec(2160,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(1037,View.MeasureSpec.EXACTLY));v.layout(0,0,2160,1037);shadowOf(Looper.getMainLooper()).idle()}
+ private fun layout(){shadowOf(Looper.getMainLooper()).idle();val v=activity.window.decorView;val width=activity.resources.displayMetrics.widthPixels;val height=activity.resources.displayMetrics.heightPixels;v.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(height,View.MeasureSpec.EXACTLY));v.layout(0,0,width,height);shadowOf(Looper.getMainLooper()).idle()}
  private fun key(code:Int,ctrl:Boolean=false){val meta=if(ctrl)KeyEvent.META_CTRL_ON else 0;activity.dispatchKeyShortcutEvent(KeyEvent(0,0,KeyEvent.ACTION_DOWN,code,0,meta))}
  @Test fun openConversationHeadingIsDistinctFromClickableItems(){
   activity.getSharedPreferences("chat-ui",0).edit().putString("position","left").commit()
   val workspace=all(activity.window.decorView).first{it.javaClass.simpleName=="ChatWorkspace"}
   workspace.javaClass.getDeclaredMethod("render",Boolean::class.javaPrimitiveType).apply{isAccessible=true}.invoke(workspace,false);layout()
   val side=all(activity.window.decorView).first{it.contentDescription=="Chat zijpaneel"}
-  val views=all(side).filterIsInstance<android.widget.TextView>()
-  val heading=views.first{it.text.toString()=="OPEN GESPREKKEN"}
-  val item=views.first{it.text.toString().contains("Planning 0000")}
-  assertFalse("heading is not an action",heading.isClickable);assertTrue("conversation is clickable",item.isClickable);assertTrue("heading is smaller",heading.textSize<item.textSize)
+  val list=all(side).filterIsInstance<android.widget.ListView>().single()
+  val heading=list.adapter.getView(0,null,list) as android.widget.TextView
+  val item=all(list.adapter.getView(1,null,list)).filterIsInstance<android.widget.TextView>().first{it.tag=="chat.row.title"}
+  assertEquals("OPEN GESPREKKEN",heading.text.toString())
+  assertFalse("heading is not an action",heading.isClickable);assertTrue("conversation is selectable",all(side).filterIsInstance<android.widget.ListView>().single().adapter.isEnabled(1));assertTrue("heading is smaller",heading.textSize<item.textSize)
  }
  @Test fun navigatorSupportsKeyboardFocusAndActivation(){
   val workspace=all(activity.window.decorView).first{it.javaClass.simpleName=="ChatWorkspace"}
-  val side=all(workspace).first{it.contentDescription=="Chat zijpaneel"}
-  val item=all(side).filterIsInstance<android.widget.TextView>().first{it.text.toString().contains("Planning 0001")}
-  assertTrue(item.isFocusable);assertTrue(item.requestFocus());assertTrue(item.isFocused)
-  item.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN,KeyEvent.KEYCODE_DPAD_CENTER));item.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP,KeyEvent.KEYCODE_DPAD_CENTER));layout()
-  assertEquals(ids[1],workspace.javaClass.getDeclaredField("active").apply{isAccessible=true}.get(workspace));assertTrue(item.isSelected)
+  val search=all(workspace).first{it.tag=="chat.sidebar.search"} as EditText
+  search.setText("Planning 0001");search.requestFocus();layout()
+  search.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN,KeyEvent.KEYCODE_DPAD_DOWN));search.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP,KeyEvent.KEYCODE_DPAD_DOWN))
+  search.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN,KeyEvent.KEYCODE_ENTER));search.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP,KeyEvent.KEYCODE_ENTER));layout()
+  assertEquals(ids[1],workspace.javaClass.getDeclaredField("active").apply{isAccessible=true}.get(workspace))
+  val rows=all(workspace).filterIsInstance<ConversationRowView>()
+  assertTrue(rows.any{it.contentDescription.toString().contains("Planning 0001")&&it.contentDescription.toString().contains("huidig gesprek")})
  }
  @Test fun overviewAndOptionalSplitKeepConversationAvailable(){
   val workspace=all(activity.window.decorView).first{it.javaClass.simpleName=="ChatWorkspace"}
@@ -77,8 +80,8 @@ class ChatNavigationTest{
   assertTrue(all(activity.window.decorView).any{it.contentDescription=="Chat invoer"})
  }
  private var directPicker:ConversationPicker?=null
- private fun picker():AlertDialog{val choice=directPicker?:ConversationPicker(activity,store.conversations(),{id->val w=all(activity.window.decorView).first{it.javaClass.simpleName=="ChatWorkspace"};w.javaClass.getDeclaredMethod("activate",String::class.java).apply{isAccessible=true}.invoke(w,id)},{ }).also{directPicker=it};choice.show();return choice.dialog}
- private fun dialogKey(dialog:AlertDialog,key:Int){dialog.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN,key));dialog.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP,key));shadowOf(Looper.getMainLooper()).idle()}
+ private fun picker():android.app.Dialog{val choice=directPicker?:ConversationPicker(activity,store.conversations(),{id->val w=all(activity.window.decorView).first{it.javaClass.simpleName=="ChatWorkspace"};w.javaClass.getDeclaredMethod("activate",String::class.java).apply{isAccessible=true}.invoke(w,id)},{ }).also{directPicker=it};choice.show();return choice.dialog}
+ private fun dialogKey(dialog:android.app.Dialog,key:Int){dialog.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN,key));dialog.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP,key));shadowOf(Looper.getMainLooper()).idle()}
  @Test fun arrowsAndEnterWorkWithoutLeavingSearchField(){
   val dialog=picker();val field=all(dialog.window!!.decorView).filterIsInstance<EditText>().first();val list=all(dialog.window!!.decorView).filterIsInstance<android.widget.ListView>().first()
   field.setText("Planning 000");shadowOf(Looper.getMainLooper()).idle();assertEquals(10,list.adapter.count);assertTrue(field.hasFocus())
@@ -89,10 +92,10 @@ class ChatNavigationTest{
   assertTrue(all(activity.window.decorView).filterIsInstance<android.widget.TextView>().any{it.text.toString()=="Aan: Planning 0001 · Signal/Privé"})
  }
  @Test fun noResultsDoesNotOpenSomethingElseAndEscapePreservesDraft(){
-  val input=all(activity.window.decorView).filterIsInstance<EditText>().first();input.setText("Concept behouden");input.setSelection(4)
+  val input=all(activity.window.decorView).filterIsInstance<EditText>().first{it.contentDescription==Ui.text("Chat invoer")};input.setText("Concept behouden");input.setSelection(4)
   val dialog=picker();val field=all(dialog.window!!.decorView).filterIsInstance<EditText>().first();field.setText("not present")
   dialogKey(dialog,KeyEvent.KEYCODE_DPAD_UP);dialogKey(dialog,KeyEvent.KEYCODE_DPAD_DOWN);dialogKey(dialog,KeyEvent.KEYCODE_ENTER)
-  assertTrue(dialog.isShowing);assertFalse(dialog.getButton(-1).isEnabled)
+  assertTrue(dialog.isShowing);assertFalse(all(dialog.window!!.decorView).first{it.tag=="chat.picker.open"}.isEnabled)
   dialogKey(dialog,KeyEvent.KEYCODE_ESCAPE);assertFalse(dialog.isShowing);assertEquals("Concept behouden",input.text.toString());assertEquals(4,input.selectionStart)
  }
  @Test fun cachedTabsAndUnchangedBubblesAreReusedAfterIncomingUpdate(){
@@ -123,7 +126,7 @@ class ChatNavigationTest{
   fun receive(n:Int){store.receive(ids[0],JSONArray().put(JSONObject().put("id","arrival-$n").put("text","Nieuw $n").put("created",5000+n)));all(activity.window.decorView).filterIsInstance<LiveRefreshProvider>().first().refreshFromLive("connection");layout()}
   scroll.scrollTo(0,0);receive(1);assertEquals(0,scroll.scrollY)
   scroll.scrollTo(0,end());receive(2);assertEquals(end(),scroll.scrollY)
-  val composer=all(activity.window.decorView).filterIsInstance<EditText>().first();assertTrue(composer.hasFocus())
+  val composer=all(activity.window.decorView).filterIsInstance<EditText>().first{it.contentDescription==Ui.text("Chat invoer")};assertTrue(composer.hasFocus())
  }
  @Test fun liveDirectoryUpdateKeepsTypedQueryAndSelection(){
   var opened="";val first=store.conversations();val picker=ConversationPicker(activity,first,{opened=it},{})
@@ -139,7 +142,7 @@ class ChatNavigationTest{
   val choice=ConversationPicker(context,rows,{},{},{refreshed++});choice.show("wa","WhatsApp")
   val field=all(choice.dialog.window!!.decorView).filterIsInstance<EditText>().first();field.setText("Brandon")
   val list=all(choice.dialog.window!!.decorView).filterIsInstance<android.widget.ListView>().first();assertEquals(1,list.adapter.count)
-  choice.dialog.getButton(-3).performClick();assertEquals(1,refreshed);assertTrue(choice.dialog.isShowing);assertEquals("Brandon",field.text.toString())
+  all(choice.dialog.window!!.decorView).first{it.tag=="chat.picker.refresh"}.performClick();assertEquals(1,refreshed);assertTrue(choice.dialog.isShowing);assertEquals("Brandon",field.text.toString())
   choice.update(rows+Conversation("next","Brandon second page","WhatsApp","human",false,"",sourceId="wa"));assertEquals(2,list.adapter.count);assertEquals("Brandon",field.text.toString());assertTrue(field.hasFocus());choice.dialog.dismiss()
  }
 
@@ -150,9 +153,57 @@ class ChatNavigationTest{
   val field=all(picker.dialog.window!!.decorView).filterIsInstance<EditText>().first();field.setText("Plan")
   val list=all(picker.dialog.window!!.decorView).filterIsInstance<android.widget.ListView>().first()
   count=3;picker.refreshUnread()
-  val row=list.adapter.getView(0,null,list) as android.widget.TextView
-  assertTrue(row.text.toString().startsWith("● 3"));assertTrue(row.contentDescription.toString().contains("3"));assertEquals("Plan",field.text.toString());assertTrue(field.hasFocus())
+  val row=list.adapter.getView(0,null,list)
+  assertTrue(all(row).filterIsInstance<android.widget.TextView>().any{it.text.toString().startsWith("● 3")});assertTrue(row.contentDescription.toString().contains("3"));assertEquals("Plan",field.text.toString());assertTrue(field.hasFocus())
   picker.dialog.dismiss()
+ }
+
+ @Test fun activeTabIsRevealedWithoutTakingComposerFocus(){
+  val workspace=all(activity.window.decorView).first{it.javaClass.simpleName=="ChatWorkspace"}
+  workspace.javaClass.getDeclaredMethod("activate",String::class.java).apply{isAccessible=true}.invoke(workspace,ids[7]);repeat(3){layout()}
+  val tab=all(activity.window.decorView).first{it.tag=="chat.open.tab.${ids[7]}"}
+  val rect=android.graphics.Rect();assertTrue(tab.getGlobalVisibleRect(rect));assertEquals(tab.width,rect.width())
+  assertTrue(all(workspace).filterIsInstance<EditText>().first{it.contentDescription==Ui.text("Chat invoer")}.hasFocus())
+ }
+
+ @Test fun collectionDoesNotHideUnrelatedOpenTabsOnTheLeft(){
+  store.addCollection("Subset");store.assign(ids[0],"Subset",true)
+  activity.getSharedPreferences("chat-ui",0).edit().putString("position","left").commit()
+  val workspace=all(activity.window.decorView).first{it.javaClass.simpleName=="ChatWorkspace"};workspace.javaClass.getDeclaredField("collection").apply{isAccessible=true}.set(workspace,"Subset")
+  workspace.javaClass.getDeclaredMethod("render",Boolean::class.javaPrimitiveType).apply{isAccessible=true}.invoke(workspace,false);layout()
+  val list=all(workspace).first{it.tag=="chat.sidebar.list"} as android.widget.ListView
+  val shown=(0 until list.count).mapNotNull{list.adapter.getItem(it) as? Conversation}.map{it.id}
+  assertTrue(shown.containsAll(ids.take(8)));assertFalse(shown.contains(ids[9]))
+ }
+ @Test fun badgeRefreshKeepsTheManuallyBrowsedTabPosition(){
+  val workspace=all(activity.window.decorView).first{it.javaClass.simpleName=="ChatWorkspace"}
+  val tabs=workspace.javaClass.getDeclaredField("tabsScroll").apply{isAccessible=true}
+  val before=tabs.get(workspace) as android.widget.HorizontalScrollView;before.scrollTo(400,0);val offset=before.scrollX
+  val version=workspace.javaClass.getDeclaredField("agentBadgeRevision").apply{isAccessible=true};version.setLong(workspace,version.getLong(workspace)+1)
+  workspace.javaClass.getDeclaredMethod("render",Boolean::class.javaPrimitiveType).apply{isAccessible=true}.invoke(workspace,false);repeat(2){layout()}
+  assertSame("badge refresh keeps scroller",before,tabs.get(workspace));assertEquals("width ${before.width}, child ${before.getChildAt(0).width}",offset,(tabs.get(workspace) as android.widget.HorizontalScrollView).scrollX)
+ }
+ @Test fun cachedSourcePickerDoesNotMakeSubsequentTabSwitchesScanItsRows(){
+  val workspace=all(activity.window.decorView).first{it.javaClass.simpleName=="ChatWorkspace"}
+  workspace.javaClass.getDeclaredMethod("choose",JSONObject::class.java).apply{isAccessible=true}.invoke(workspace,JSONObject().put("id","").put("label","Synthetic source"));layout()
+  val picker=workspace.javaClass.getDeclaredField("picker").apply{isAccessible=true}.get(workspace) as ConversationPicker;picker.dialog.dismiss();layout()
+  val start=System.nanoTime();repeat(12){key(KeyEvent.KEYCODE_TAB,true)};layout()
+  println("CHAT_BENCH sourcePickerClosedTabMs="+(System.nanoTime()-start)/1e6/12);assertFalse(picker.dialog.isShowing)
+ }
+
+ @Test fun switchingBackFromLeftTabsRevealsTheNewActiveConversation(){
+  val w=all(activity.window.decorView).first{it.javaClass.simpleName=="ChatWorkspace"};val render=w.javaClass.getDeclaredMethod("render",Boolean::class.javaPrimitiveType).apply{isAccessible=true}
+  activity.getSharedPreferences("chat-ui",0).edit().putString("position","left").commit();render.invoke(w,false);layout()
+  w.javaClass.getDeclaredMethod("activate",String::class.java).apply{isAccessible=true}.invoke(w,ids[7]);layout()
+  activity.getSharedPreferences("chat-ui",0).edit().putString("position","top").commit();render.invoke(w,false);repeat(3){layout()}
+  val tab=all(activity.window.decorView).first{it.tag=="chat.open.tab.${ids[7]}"};val rect=android.graphics.Rect();assertTrue(tab.getGlobalVisibleRect(rect));assertEquals(tab.width,rect.width())
+ }
+
+ @Test fun compactFiltersCloseWhenOverviewDetachesAndWorkAfterReopening(){
+  val w=all(activity.window.decorView).first{it.javaClass.simpleName=="ChatWorkspace"};key(KeyEvent.KEYCODE_K,true);layout();val table=all(w).filterIsInstance<ConversationTable>().single();val show=table.javaClass.getDeclaredMethod("showFilters").apply{isAccessible=true}
+  show.invoke(table);val first=PopupRegistry.active().last();assertTrue(first.isShowing)
+  w.javaClass.getDeclaredMethod("activate",String::class.java).apply{isAccessible=true}.invoke(w,ids[0]);layout();assertFalse(first.isShowing)
+  key(KeyEvent.KEYCODE_K,true);layout();show.invoke(table);val second=PopupRegistry.active().last();assertTrue(second.isShowing);second.dismiss();layout();assertTrue(all(table).any{it.tag=="chat.table.source"})
  }
 
 }
