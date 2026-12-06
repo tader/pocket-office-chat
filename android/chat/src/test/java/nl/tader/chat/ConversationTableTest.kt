@@ -51,8 +51,8 @@ class ConversationTableTest {
   val list=all(table).filterIsInstance<ListView>().single()
   val row=list.adapter.getView(0,null,list) as ViewGroup
   assertTrue(row.isSelected);assertTrue(row.contentDescription.toString().contains("read status unknown"))
-  assertEquals(View.GONE,row.getChildAt(2).visibility)
-  val sort=all(table).first{it.tag=="chat.table.sort"};assertEquals(View.VISIBLE,(sort.parent as View).visibility)
+  assertEquals(View.GONE,all(row).first{it.tag=="chat.row.latest"}.visibility)
+  val options=all(table).first{it.tag=="chat.table.options"};assertEquals(View.VISIBLE,options.visibility)
   activity.finish()
  }
 

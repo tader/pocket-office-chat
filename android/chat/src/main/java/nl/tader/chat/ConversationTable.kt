@@ -1,6 +1,9 @@
 package nl.tader.chat
 
 import android.content.Context
+import android.app.AlertDialog
+import nl.tader.toolkit.EpocDialogBuilder
+import nl.tader.toolkit.*
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.Canvas
@@ -25,20 +28,19 @@ internal class ConversationTable(context:Context, private val nextUnread:()->Uni
  private var candidates=emptyList<Row>()
  private var selectedId=""
  private var compact=false
+ private var compactTyping=false
+ private var condensedRows=false
  private val sourceIds=mutableListOf("")
  private fun integration(c:Conversation)=c.source.substringBefore(" · ").trim()
+ private var filtersDialog:AlertDialog?=null
+ private var detaching=false
+ private val filterOptions=Button(context).apply{tag="chat.table.options";isAllCaps=false;textSize=11f;minWidth=0;minimumWidth=0;setPadding(0,0,0,0);setOnClickListener{showFilters()};visibility=GONE}
  private val controls=LinearLayout(context).apply{orientation=HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
- private val search=EditText(context).apply{setSingleLine(true);textSize=13f;hint=label("Search conversations","Zoek gesprekken");contentDescription=hint;tag="chat.table.search";setPadding(dp(8),0,dp(8),0);UiStyle.bindText(this)}
+ private val search=EditText(context).apply{imeOptions=android.view.inputmethod.EditorInfo.IME_ACTION_DONE or android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI;setSingleLine(true);textSize=13f;hint=label("Search conversations","Zoek gesprekken");contentDescription=hint;tag="chat.table.search";setPadding(dp(8),0,dp(8),0);UiStyle.bindText(this)}
  private val source=Spinner(context).apply{tag="chat.table.source";contentDescription=label("Filter by integration","Filter op integratie")}
  private var readFilter=ConversationFilter.ALL
- private var highlightedId=""
- private val filters=LinearLayout(context).apply{orientation=HORIZONTAL}
- private val filterButtons=ConversationFilter.values().associateWith{mode->
-  Button(context).apply{
-   tag="chat.table.filter.${mode.name.lowercase(Locale.ROOT)}";isAllCaps=false;textSize=11f;minWidth=0;minimumWidth=0;setPadding(dp(2),0,dp(2),0)
-   setOnClickListener{setReadFilter(mode)}
-  }
- }
+ private val selection=ConversationSelection()
+ private val filters=ConversationFilterBar(context){setReadFilter(it)}
  private val sort=Spinner(context).apply{tag="chat.table.sort";contentDescription=label("Sort conversations","Gesprekken sorteren")}
  private val heading=object:LinearLayout(context){
   private val line=Paint()
@@ -52,32 +54,15 @@ internal class ConversationTable(context:Context, private val nextUnread:()->Uni
   override fun getDropDownView(position:Int,convertView:View?,parent:ViewGroup):View=(super.getDropDownView(position,convertView,parent) as TextView).apply{setTextColor(UiStyle.current().ink);setBackgroundColor(UiStyle.current().surface);textSize=13f;minimumHeight=dp(48)}
  }
  private fun cell(text:String,weight:Float)=TextView(context).apply{this.text=text;textSize=11f;setTypeface(null,Typeface.NORMAL);ellipsize=android.text.TextUtils.TruncateAt.END;layoutParams=LayoutParams(0,-1,weight);gravity=Gravity.CENTER_VERTICAL;isSingleLine=true}
- private inner class ConversationRow:LinearLayout(context){
-  var active=false
-  var focusedRow=false
-  private val paint=Paint()
-  override fun dispatchDraw(canvas:Canvas){
-   super.dispatchDraw(canvas)
-   val t=UiStyle.current();paint.color=t.border;canvas.drawRect(0f,(height-dp(1)).toFloat(),width.toFloat(),height.toFloat(),paint)
-   if(focusedRow){paint.color=t.ink;canvas.drawRect(0f,0f,dp(2).toFloat(),height.toFloat(),paint)}
-  }
- }
  private val adapter=object:BaseAdapter(){
   override fun getCount()=shown.size
   override fun getItem(position:Int)=shown[position]
   override fun getItemId(position:Int)=shown[position].conversation.id.hashCode().toLong()
   override fun getView(position:Int,convertView:View?,parent:ViewGroup):View{
-   val row=shown[position]; val c=row.conversation
-   val panel=(convertView as? ConversationRow)?:ConversationRow().apply{
-    orientation=HORIZONTAL;gravity=Gravity.CENTER_VERTICAL;minimumHeight=dp(48);setPadding(dp(10),0,dp(10),0)
-    repeat(3){addView(TextView(context).apply{gravity=Gravity.CENTER_VERTICAL;isSingleLine=true;ellipsize=android.text.TextUtils.TruncateAt.END;textSize=13f},LayoutParams(0,-1,when(it){0->4f;1->2f;else->2f}))}
+   val row=shown[position];val c=row.conversation
+   return (convertView as? ConversationRowView?:ConversationRowView(context)).apply{
+    bind(c,row.state,c.id==selectedId,(list.hasFocus()||search.hasFocus())&&c.id==selection.id,if(compact)null else if(row.recent>0)DateFormat.getDateInstance(DateFormat.SHORT,Ui.locale()).format(Date(row.recent))else "—",condensed=condensedRows)
    }
-   val title=panel.getChildAt(0) as TextView;val provider=panel.getChildAt(1) as TextView;val date=panel.getChildAt(2) as TextView
-   title.text=if(row.unread==null)"?  ${c.title}" else unreadLabel(c.title,row.unread);title.setTypeface(null,if(row.unread!=null&&row.unread!=0)Typeface.BOLD else Typeface.NORMAL);provider.text=c.source
-   date.visibility=if(compact)GONE else VISIBLE;date.text=if(row.recent>0)DateFormat.getDateInstance(DateFormat.SHORT,Ui.locale()).format(Date(row.recent))else "—"
-   val t=UiStyle.current();val selected=c.id==selectedId;val focused=(list.hasFocus()||search.hasFocus())&&c.id==highlightedId;panel.active=selected||focused;panel.focusedRow=focused;panel.isSelected=selected;title.setTextColor(if(panel.active)t.selectionInk else t.ink);provider.setTextColor(if(panel.active)t.selectionInk else t.muted);date.setTextColor(if(panel.active)t.selectionInk else t.muted)
-   panel.setBackgroundColor(if(panel.active)t.selection else t.paper);date.gravity=Gravity.CENTER_VERTICAL or Gravity.END;panel.invalidate()
-   panel.contentDescription=if(row.unread==null)"${c.title} · ${c.source}, "+label("read status unknown","leesstatus onbekend") else unreadDescription("${c.title} · ${c.source}",row.unread);return panel
   }
  }
  init{
@@ -85,38 +70,42 @@ internal class ConversationTable(context:Context, private val nextUnread:()->Uni
   fun options(spinner:Spinner,values:List<String>){spinner.adapter=spinnerAdapter(values)}
   options(source,listOf(label("All integrations","Alle integraties")))
   options(sort,listOf(label("Recent","Recent"),label("Name","Naam")))
-  val find=LinearLayout(context)
+  val find=LinearLayout(context).apply{tag="chat.table.find"}
   find.addView(search,LayoutParams(0,dp(48),1f))
   val next=Button(context).apply{tag="chat.table.nextUnread";isAllCaps=false;textSize=11f;minWidth=0;minimumWidth=0;setPadding(dp(4),0,dp(4),0);setOnClickListener{nextUnread()}}
-  find.addView(next,LayoutParams(dp(104),dp(48)));addView(find,LayoutParams(-1,dp(48)))
+  find.addView(next,LayoutParams(dp(104),dp(48)));find.addView(filterOptions,LayoutParams(dp(72),dp(48)));addView(find,LayoutParams(-1,dp(48)))
+  Ui.watch(filterOptions,"chat-filter-options"){filterOptions.text=label("Filters","Filters")};UiStyle.watch(filterOptions,"chat-filter-options-theme"){filterOptions.setTextColor(UiStyle.current().ink);filterOptions.backgroundTintList=android.content.res.ColorStateList.valueOf(UiStyle.current().surface)}
   Ui.watch(next,"chat-next-unread"){next.text=label("Next unread","Volgend ongelezen");next.contentDescription=label("Next unread conversation, Ctrl+Shift+U","Volgend ongelezen gesprek, Ctrl+Shift+U")}
   UiStyle.watch(next,"chat-next-unread-theme"){next.setTextColor(UiStyle.current().ink);next.backgroundTintList=android.content.res.ColorStateList.valueOf(UiStyle.current().surface)}
-  filterButtons.values.forEach{filters.addView(it,LayoutParams(0,dp(48),1f))};addView(filters,LayoutParams(-1,dp(48)))
+  addView(filters,LayoutParams(-1,-2))
   controls.addView(source,LayoutParams(0,dp(48),1.2f));controls.addView(sort,LayoutParams(0,dp(48),1f));addView(controls,LayoutParams(-1,dp(48)))
-  heading.addView(cell(label("Conversation","Gesprek"),4f));heading.addView(cell(label("Integration","Integratie"),2f));heading.addView(cell(label("Latest","Laatste"),2f).apply{gravity=Gravity.CENTER_VERTICAL or Gravity.END});addView(heading,LayoutParams(-1,dp(26)))
+  heading.addView(cell(label("Conversation","Gesprek"),1f));heading.addView(cell(label("Latest","Laatste"),0f).apply{gravity=Gravity.CENTER_VERTICAL or Gravity.END});addView(heading,LayoutParams(-1,dp(26)))
   list.adapter=adapter;addView(list,LayoutParams(-1,0,1f));addView(empty,LayoutParams(-1,-2));addView(count,LayoutParams(-1,-2))
   val change=object:AdapterView.OnItemSelectedListener{override fun onNothingSelected(parent:AdapterView<*>?){};override fun onItemSelected(parent:AdapterView<*>?,view:View?,position:Int,id:Long){filter()}}
   source.onItemSelectedListener=change;sort.onItemSelectedListener=change
   search.addTextChangedListener(object:android.text.TextWatcher{override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){};override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){filter()};override fun afterTextChanged(s:android.text.Editable?) {}})
-  search.setOnKeyListener{_,key,event->
-   val plain=!event.isCtrlPressed&&!event.isAltPressed&&!event.isMetaPressed&&!event.isShiftPressed
-   if(plain&&key in listOf(android.view.KeyEvent.KEYCODE_DPAD_DOWN,android.view.KeyEvent.KEYCODE_DPAD_UP,android.view.KeyEvent.KEYCODE_ENTER)){
-    if(event.action==android.view.KeyEvent.ACTION_DOWN){
-     if(key==android.view.KeyEvent.KEYCODE_ENTER){if(event.repeatCount==0)openHighlighted()}
-     else {val at=shown.indexOfFirst{it.conversation.id==highlightedId};highlight((at+(if(key==android.view.KeyEvent.KEYCODE_DPAD_DOWN)1 else -1)).coerceIn(0,(shown.size-1).coerceAtLeast(0)))}
-    };true
-   }else false
-  }
-  list.setOnKeyListener{_,key,event->if(key==android.view.KeyEvent.KEYCODE_ENTER&&!event.isCtrlPressed&&!event.isAltPressed&&!event.isMetaPressed&&!event.isShiftPressed){if(event.action==android.view.KeyEvent.ACTION_DOWN&&event.repeatCount==0)openHighlighted();true}else false}
-  list.onItemClickListener=AdapterView.OnItemClickListener{_,_,position,_->shown.getOrNull(position)?.let{highlightedId=it.conversation.id;open(highlightedId)}}
-  list.onItemSelectedListener=object:AdapterView.OnItemSelectedListener{override fun onNothingSelected(parent:AdapterView<*>?){adapter.notifyDataSetChanged()};override fun onItemSelected(parent:AdapterView<*>?,view:View?,position:Int,id:Long){highlightedId=shown.getOrNull(position)?.conversation?.id.orEmpty();adapter.notifyDataSetChanged()}}
+  search.setOnEditorActionListener{_,action,_->if(action==android.view.inputmethod.EditorInfo.IME_ACTION_DONE){openHighlighted();true}else false}
+  search.setOnKeyListener{_,key,event->conversationSearchKey(key,event,{delta->selection.move(shown.map{it.conversation.id},delta);highlightSelection()},::openHighlighted)}
+  list.setOnKeyListener{_,key,event->if(key==android.view.KeyEvent.KEYCODE_ENTER)conversationSearchKey(key,event,{},::openHighlighted)else false}
+  list.onItemClickListener=AdapterView.OnItemClickListener{_,_,position,_->shown.getOrNull(position)?.let{selection.select(it.conversation.id);open(selection.id)}}
+  list.onItemSelectedListener=object:AdapterView.OnItemSelectedListener{override fun onNothingSelected(parent:AdapterView<*>?){adapter.notifyDataSetChanged()};override fun onItemSelected(parent:AdapterView<*>?,view:View?,position:Int,id:Long){selection.select(shown.getOrNull(position)?.conversation?.id.orEmpty());adapter.notifyDataSetChanged()}}
+  search.setOnFocusChangeListener{_,_->adapter.notifyDataSetChanged()}
   list.setOnFocusChangeListener{_,_->adapter.notifyDataSetChanged()}
   UiStyle.watch(this,"conversation-table-theme"){val t=UiStyle.current();setBackgroundColor(t.paper);heading.setBackgroundColor(t.surface);for(i in 0 until heading.childCount)(heading.getChildAt(i) as TextView).setTextColor(t.muted);count.setTextColor(t.muted);empty.setTextColor(t.muted);list.cacheColorHint=t.paper;list.selector=android.graphics.drawable.ColorDrawable(Color.TRANSPARENT);listOf(source,sort).forEach{it.backgroundTintList=android.content.res.ColorStateList.valueOf(t.muted);(it.adapter as? BaseAdapter)?.notifyDataSetChanged()};updateFilterButtons();adapter.notifyDataSetChanged()}
+  observeConversationLayout{
+   if(height>0&&(context as?android.app.Activity)?.isFinishing!=true&&(context as?android.app.Activity)?.isDestroyed!=true){val frame=android.graphics.Rect();getWindowVisibleDisplayFrame(frame);val ime=if(android.os.Build.VERSION.SDK_INT>=30)rootWindowInsets?.isVisible(android.view.WindowInsets.Type.ime())==true else conversationLegacyImeVisible(resources.displayMetrics.heightPixels,frame.height(),resources.displayMetrics.density)
+    val typing=ime&&height<dp(200)
+    if(typing!=compactTyping){compactTyping=typing;filters.visibility=if(typing)GONE else VISIBLE;count.visibility=if(typing)GONE else VISIBLE;next.visibility=if(typing)GONE else VISIBLE;filterOptions.visibility=if(!typing&&compact)VISIBLE else GONE;heading.visibility=if(typing||height<dp(360))GONE else VISIBLE;if(controls.parent===this)controls.visibility=if(typing||compact)GONE else VISIBLE
+     val size=if(typing)maxOf(dp(32),(13*resources.displayMetrics.scaledDensity*1.25f).toInt())else dp(48);find.layoutParams.height=size;search.layoutParams.height=size;search.minimumHeight=size;search.minHeight=size;search.includeFontPadding=!typing;search.setPadding(dp(4),0,dp(4),0)
+    }
+    val condensed=typing&&height<dp(150);if(condensedRows!=condensed){condensedRows=condensed;adapter.notifyDataSetChanged()}
+   }
+  }
   Ui.watch(this,"conversation-table-locale"){
    val oldSource=source.selectedItemPosition.coerceAtLeast(0);val oldSort=sort.selectedItemPosition.coerceAtLeast(0)
    search.hint=label("Search conversations","Zoek gesprekken");search.contentDescription=search.hint
    source.contentDescription=label("Filter by integration","Filter op integratie");sort.contentDescription=label("Sort conversations","Gesprekken sorteren");list.contentDescription=label("Conversations","Gesprekken")
-   (heading.getChildAt(0) as TextView).text=label("Conversation","Gesprek");(heading.getChildAt(1) as TextView).text=label("Integration","Integratie");(heading.getChildAt(2) as TextView).text=label("Latest","Laatste")
+   (heading.getChildAt(0) as TextView).text=label("Conversation","Gesprek");(heading.getChildAt(1) as TextView).text=label("Latest","Laatste")
    source.adapter=spinnerAdapter(listOf(label("All integrations","Alle integraties"))+sourceIds.drop(1));source.setSelection(oldSource.coerceAtMost(sourceIds.lastIndex.coerceAtLeast(0)))
    sort.adapter=spinnerAdapter(listOf(label("Recent","Recent"),label("Name","Naam")));sort.setSelection(oldSort.coerceIn(0,1));filter()
   }
@@ -130,31 +119,35 @@ internal class ConversationTable(context:Context, private val nextUnread:()->Uni
   source.setSelection(sourceIds.indexOf(oldSource).coerceAtLeast(0));filter()
  }
  private fun filter(){
-  val previous=highlightedId
   val provider=sourceIds.getOrNull(source.selectedItemPosition).orEmpty();val byName=sort.selectedItemPosition==1
   val query=search.text.toString().trim().lowercase(Locale.ROOT)
-  candidates=rows.filter{query.isEmpty()||it.conversation.title.lowercase(Locale.ROOT).contains(query)||it.conversation.source.lowercase(Locale.ROOT).contains(query)}.filter{provider.isEmpty()||integration(it.conversation)==provider}
+  candidates=rows.filter{conversationMatches(it.conversation,query)}.filter{provider.isEmpty()||integration(it.conversation)==provider}
   shown=candidates.filter{readFilter.includes(it.state)}.sortedWith(if(byName)compareBy<Row>{it.conversation.title.lowercase(Locale.ROOT)}.thenBy{it.conversation.id}else compareByDescending<Row>{it.recent}.thenBy{it.conversation.title.lowercase(Locale.ROOT)}).toList()
   adapter.notifyDataSetChanged();empty.visibility=if(shown.isEmpty())VISIBLE else GONE;empty.text=if(rows.isEmpty())label("No conversations yet.","Nog geen gesprekken.")else label("No conversations match these filters.","Geen gesprekken met deze filters.")
   val unknown=candidates.count{it.state.unread==null}
   count.text=label("${shown.size} conversations · $unknown unknown","${shown.size} gesprekken · $unknown onbekend")
-  val index=shown.indexOfFirst{it.conversation.id==previous}.takeIf{it>=0}?:0
-  highlight(index);updateFilterButtons()
+  selection.reconcile(shown.map{it.conversation.id});highlightSelection();updateFilterButtons()
  }
- private fun highlight(index:Int){
-  highlightedId=shown.getOrNull(index)?.conversation?.id.orEmpty();list.clearChoices()
-  if(highlightedId.isNotEmpty()){list.setItemChecked(index,true);list.setSelection(index)}
+ private fun highlightSelection(){
+  val index=shown.indexOfFirst{it.conversation.id==selection.id};list.clearChoices()
+  if(index>=0){list.setItemChecked(index,true);list.setSelection(index)}
   adapter.notifyDataSetChanged()
  }
- private fun openHighlighted(){shown.firstOrNull{it.conversation.id==highlightedId}?.let{open(it.conversation.id)}}
- private fun updateFilterButtons(){filterButtons.forEach{(mode,button)->
-  val name=when(mode){ConversationFilter.ALL->label("All","Alles");ConversationFilter.UNREAD->label("Unread","Ongelezen");ConversationFilter.ATTENTION->label("Attention","Aandacht");ConversationFilter.READ->label("Read","Gelezen")}
-  val total=candidates.count{mode.includes(it.state)}
-  button.text="$name\n$total";button.contentDescription=(if(mode==ConversationFilter.ATTENTION)label("Needs attention","Vraagt aandacht")else name)+", $total "+label("conversations","gesprekken")
-  button.isSelected=readFilter==mode;button.isActivated=readFilter==mode
-  val theme=UiStyle.current();button.setTextColor(if(readFilter==mode)theme.selectionInk else theme.ink)
-  button.backgroundTintList=android.content.res.ColorStateList.valueOf(if(readFilter==mode)theme.selection else theme.surface)
- }}
+ private fun openHighlighted(){shown.firstOrNull{it.conversation.id==selection.id}?.let{open(it.conversation.id)}}
+ private fun updateFilterButtons(){filters.update(readFilter,candidates.map{it.state})}
+ private fun showFilters(){
+  if(filtersDialog?.isShowing==true)return
+  (controls.parent as? ViewGroup)?.removeView(controls);controls.visibility=VISIBLE
+  val dialog=EpocDialogBuilder(context).titleUi("Filters").setView(controls).negativeUi("Sluiten",null).createUi();filtersDialog=dialog
+  dialog.setOnDismissListener{restoreFilters(dialog)};dialog.showUi()
+ }
+ private fun restoreFilters(dialog:AlertDialog){
+  if(filtersDialog!==dialog)return
+  (controls.parent as?ViewGroup)?.removeView(controls);addView(controls,2,LayoutParams(-1,dp(48)));controls.visibility=if(compact||compactTyping)GONE else VISIBLE;filtersDialog=null
+  if(!detaching&&isShown)search.requestFocus()
+ }
+ override fun onAttachedToWindow(){super.onAttachedToWindow();detaching=false}
+ override fun onDetachedFromWindow(){detaching=true;filtersDialog?.let{it.dismiss();restoreFilters(it)};super.onDetachedFromWindow()}
  fun setReadFilter(mode:ConversationFilter){readFilter=mode;filter()}
  fun beginSearch(mode:ConversationFilter=ConversationFilter.ALL){
   search.setText("");source.setSelection(0);setReadFilter(mode);search.requestFocus();search.selectAll()
@@ -163,10 +156,11 @@ internal class ConversationTable(context:Context, private val nextUnread:()->Uni
  override fun onSizeChanged(w:Int,h:Int,oldw:Int,oldh:Int){
   super.onSizeChanged(w,h,oldw,oldh)
   val next=w<dp(400)||h<dp(360)
-  heading.visibility=if(h<dp(360))GONE else VISIBLE
-  if(next!=compact){compact=next;heading.getChildAt(2).visibility=if(compact)GONE else VISIBLE;adapter.notifyDataSetChanged()}
-  val inner=(w-dp(20)).coerceAtLeast(0)
-  val widths=if(compact)intArrayOf(inner*4/6,inner-inner*4/6,0)else intArrayOf(inner*4/8,inner*2/8,inner-inner*6/8)
-  for(i in widths.indices)heading.getChildAt(i).layoutParams=(heading.getChildAt(i).layoutParams as LayoutParams).apply{width=widths[i];weight=0f}
+  heading.visibility=if(compactTyping||h<dp(360))GONE else VISIBLE
+  filterOptions.visibility=if(next&&!compactTyping)VISIBLE else GONE;if(controls.parent===this)controls.visibility=if(next||compactTyping)GONE else VISIBLE
+  if(next!=compact){compact=next;heading.getChildAt(1).visibility=if(compact)GONE else VISIBLE;adapter.notifyDataSetChanged()}
+  (heading.getChildAt(0).layoutParams as LayoutParams).apply{width=0;weight=1f}
+  heading.getChildAt(1).layoutParams=(heading.getChildAt(1).layoutParams as LayoutParams).apply{width=dp(96);weight=0f}
+
  }
 }
