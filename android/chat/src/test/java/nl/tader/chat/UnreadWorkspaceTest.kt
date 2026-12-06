@@ -36,7 +36,7 @@ class UnreadWorkspaceTest {
   @Suppress("UNCHECKED_CAST") val coverage=get("historyCoverage") as MutableMap<String,UnreadHistory>
   coverage[key]=UnreadHistory(10,true,setOf("remote:chat:read","remote:chat:root","remote:chat:reply"));render()
  }
- @After fun cleanup(){activity.finish();drain();(get("store") as ChatStore).close();store.close()}
+ @After fun cleanup(){LiveUpdates.active=false;LiveUpdates.ready=false;activity.finish();drain();(get("store") as ChatStore).close();store.close()}
  @Test fun ownReadAndMetadataRefreshKeepPreAckBoundaryAndManualUnreadRemovesDivider(){
   assertEquals("remote:chat:root",(invoke("unreadTarget") as UnreadTarget).id)
   workspace.javaClass.getDeclaredMethod("acknowledge",String::class.java,Boolean::class.javaPrimitiveType).apply{isAccessible=true}.invoke(workspace,"chat",false)
@@ -47,12 +47,48 @@ class UnreadWorkspaceTest {
   invoke("markUnread");assertEquals(UnreadLocation.FORCED,(invoke("unreadTarget") as UnreadTarget).location);assertTrue(all(workspace).none{it.tag=="chat.unread.divider"})
  }
  @Test fun navigatorHighlightDoesNotAcknowledgeAndDraftCursorAndFollowSurviveSwitch(){
-  val input=get("input") as EditText;input.setText("Retain this draft");input.setSelection(4);val scroll=get("scroll") as ChatTranscript;scroll.getChildAt(0).minimumHeight=5000;scroll.restore(100,false)
+  val input=get("input") as EditText;assertTrue(input.imeOptions and android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI!=0);input.setText("Retain this draft");input.setSelection(4);val scroll=get("scroll") as ChatTranscript;scroll.getChildAt(0).minimumHeight=5000;scroll.restore(100,false)
   workspace.javaClass.getDeclaredMethod("choose",JSONObject::class.java).apply{isAccessible=true}.invoke(workspace,null);drain();val table=all(workspace).filterIsInstance<ConversationTable>().single();val search=all(table).filterIsInstance<EditText>().first();search.setText("Other");drain()
   assertEquals(2,store.unread("chat"));assertEquals("chat",get("active"))
   val activate=workspace.javaClass.getDeclaredMethod("activate",String::class.java).apply{isAccessible=true};activate.invoke(workspace,"other");drain();activate.invoke(workspace,"chat");drain()
   assertEquals("Retain this draft",input.text.toString());assertEquals(4,input.selectionStart);assertFalse(scroll.followsLatest());assertEquals(100,scroll.position())
   invoke("jumpLatest");assertTrue(scroll.followsLatest())
+ }
+ @Test fun closingOrLeavingASeekingScopeDoesNotBlockAnotherConversationsRead(){
+  val seek=workspace.javaClass.getDeclaredField("seekingUnread").apply{isAccessible=true}
+  seek.set(workspace,invoke("boundaryKey"));invoke("closeTab");assertNull(seek.get(workspace));assertEquals("other",get("active"))
+  store.receive("other",JSONArray().put(JSONObject().put("id","other-message").put("text","Other unread").put("created",50)))
+  seek.set(workspace,"a-different-scope")
+  assertEquals(true,workspace.javaClass.getDeclaredMethod("acknowledge",String::class.java,Boolean::class.javaPrimitiveType).apply{isAccessible=true}.invoke(workspace,"other",false));assertEquals(0,store.unread("other"))
+  workspace.javaClass.getDeclaredField("thread").apply{isAccessible=true}.set(workspace,"root");seek.set(workspace,invoke("boundaryKey"));invoke("leaveThread");assertNull(seek.get(workspace))
+ }
+ private fun configureHistoryFixture(){
+  activity.getSharedPreferences("chat-server",0).edit().putString("url","https://fixture.invalid").putString("token","synthetic").putString("iv","synthetic").commit()
+  val binding=(get("transport") as ChatTransport).activeBinding();store.saveUnreadOwner(ChatStore.UnreadOwner(UnreadDatabaseBinding.key(binding)));UnreadDatabaseBinding.read(activity,binding,store)
+  LiveUpdates.active=true;LiveUpdates.ready=true
+ }
+ @Test fun delayedOlderCompletionAfterTabCloseCannotSuppressAnotherScopeRead(){
+  configureHistoryFixture()
+  @Suppress("UNCHECKED_CAST") val cursors=get("cursors") as MutableMap<String,String?>;cursors["chat"]="older-cursor"
+  var completed:((JSONObject)->Unit)?=null
+  val request:(String,(JSONObject)->Unit,(String)->Unit)->Unit={_,ok,_->completed=ok}
+  workspace.javaClass.getDeclaredField("requestHistory").apply{isAccessible=true}.set(workspace,request)
+  invoke("firstUnread");assertNotNull(get("seekingUnread"));invoke("closeTab");assertNull(get("seekingUnread"));assertEquals("other",get("active"))
+  completed!!(JSONObject().put("messages",JSONArray().put(JSONObject().put("id","older").put("text","Older page").put("created",5))))
+  drain();assertNull(get("seekingUnread"));LiveUpdates.active=false
+  store.receive("other",JSONArray().put(JSONObject().put("id","other-unread").put("text","Other unread").put("created",60)))
+  assertEquals(true,workspace.javaClass.getDeclaredMethod("acknowledge",String::class.java,Boolean::class.javaPrimitiveType).apply{isAccessible=true}.invoke(workspace,"other",false));assertEquals(0,store.unread("other"))
+ }
+ @Test fun humanRetryReusesFailedDirectionAndCursorEvenAfterTerminalOrChangedCursor(){
+  configureHistoryFixture()
+  @Suppress("UNCHECKED_CAST") val failures=get("historyFailures") as MutableMap<String,HumanHistoryRequest>
+  @Suppress("UNCHECKED_CAST") val errors=get("historyErrors") as MutableMap<String,String>
+  @Suppress("UNCHECKED_CAST") val cursors=get("cursors") as MutableMap<String,String?>
+  val paths=mutableListOf<String>();val request:(String,(JSONObject)->Unit,(String)->Unit)->Unit={path,_,fail->paths+=path;fail("synthetic_failure")}
+  workspace.javaClass.getDeclaredField("requestHistory").apply{isAccessible=true}.set(workspace,request)
+  LiveUpdates.active=true;LiveUpdates.ready=true;val key=invoke("boundaryKey") as String;failures[key]=HumanHistoryRequest(false,null);errors["chat"]="synthetic_failure";cursors["chat"]=null;render()
+  val button=all(workspace).first{it.tag=="chat.firstUnread"};assertTrue(button.isEnabled);invoke("firstUnread");assertFalse(paths.last().contains("cursor="))
+  failures[key]=HumanHistoryRequest(true,"failed-cursor");cursors["chat"]="a-newer-cursor";invoke("firstUnread");assertTrue(paths.last().contains("cursor=failed-cursor"));assertFalse(paths.last().contains("a-newer-cursor"))
  }
  @Test fun blockedRestoreRemovesBoundaryAndPreventsAcknowledgement(){
   UnreadDatabaseBinding.block(activity,store);drain();assertEquals(UnreadLocation.UNKNOWN,(invoke("unreadTarget") as UnreadTarget).location)

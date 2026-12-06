@@ -1,6 +1,7 @@
 package nl.tader.chat
 
 /** A message boundary is evidence, not a badge count or a manual unread flag. */
+internal data class HumanHistoryRequest(val older:Boolean,val cursor:String?)
 internal data class ReadCheckpoint(val through:Long,val forced:Boolean)
 internal enum class UnreadLocation { READY, NONE, UNKNOWN, FORCED, OUTSIDE, LOADING, RETRY, ATTENTION }
 internal data class UnreadTarget(val location:UnreadLocation,val id:String?=null)

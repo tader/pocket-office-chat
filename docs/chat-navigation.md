@@ -76,3 +76,11 @@ conversation and thread (and by the agent source's full profile binding).
 Unverified or restored datasets expose no message boundary and cannot be
 automatically acknowledged. Drafts remain available during loading and errors.
 No new dependency or persisted read-state format is introduced.
+
+History retries preserve the failed request's direction and cursor or offset.
+Agent page selection changes only after the requested page succeeds; canceled
+requests release their loading state and can be retried after returning to the
+app. Programmatic list layout does not resume following after First unread.
+Both composers keep the conversation visible instead of entering Android's
+fullscreen landscape text editor. Explicit navigation dismisses the software
+keyboard while preserving the draft and cursor.

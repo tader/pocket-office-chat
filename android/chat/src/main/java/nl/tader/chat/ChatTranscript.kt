@@ -19,6 +19,7 @@ internal class ChatTranscript(context:Context):ScrollView(context){
  private var anchor:View?=null
  fun jumpTo(view:View){anchor=view;pending=Position(0,false);prepend=null;requestLayout()}
  fun jumpLatest(){anchor=null;prepend=null;restore(0,true)}
+ override fun onViewRemoved(child:View){super.onViewRemoved(child);anchor=null;prepend=null}
  fun preservePrepend(y:Int,height:Int){prepend=y to height}
  var onLatest:(()->Unit)?=null
  private var following=true

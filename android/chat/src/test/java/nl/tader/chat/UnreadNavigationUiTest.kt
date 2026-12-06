@@ -40,6 +40,15 @@ class UnreadNavigationUiTest {
    store.receive("chat",JSONArray().put(row("older",9,"root")));assertEquals("remote:chat:root",store.firstUnread("chat","root",before.through))
   }finally{store.close();a.finish()}
  }
+ @Test fun replacingTranscriptDiscardsQueuedUnreadAnchorAndPrependAdjustment(){
+  val a=Robolectric.buildActivity(EpocActivity::class.java).setup().get();val scroll=ChatTranscript(a)
+  val old=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL};val marker=TextView(a).apply{text="Unread"};old.addView(TextView(a).apply{minimumHeight=800});old.addView(marker);scroll.addView(old)
+  fun layout(){scroll.measure(View.MeasureSpec.makeMeasureSpec(720,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(400,View.MeasureSpec.EXACTLY));scroll.layout(0,0,720,400)}
+  layout();scroll.jumpTo(marker);scroll.preservePrepend(300,old.height)
+  scroll.removeView(old);scroll.addView(TextView(a).apply{minimumHeight=2000});scroll.restore(180,false);layout();assertEquals(180,scroll.position());assertFalse(scroll.followsLatest())
+  scroll.removeAllViews();scroll.addView(TextView(a).apply{minimumHeight=2200});scroll.restore(0,true);layout();assertTrue(scroll.followsLatest());assertEquals(1800,scroll.scrollY)
+  a.finish()
+ }
  @Test fun actionsAreNativeKeyboardTargetsAndUnknownForcedLoadingAreTruthful(){
   val a=Robolectric.buildActivity(EpocActivity::class.java).setup().get();Ui.setLanguage(a,"en");var first=0;var latest=0
   val bar=UnreadNavigationView(a,{first++},{latest++});val buttons=all(bar).filterIsInstance<Button>();val status=all(bar).filterIsInstance<TextView>().first{it.tag=="chat.unread.status"}
