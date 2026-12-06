@@ -52,6 +52,8 @@ class AgentWorkspace(
  private var failedHistoryOffset:Int?=null
  private var userScrolling=false
  private var keyboardOrigin:Pair<Int,Int>?=null
+ private data class LatestLayout(val epoch:Long,val snapshot:Long)
+ private var latestAfterLayout:LatestLayout?=null
  private fun unreadScope(conversation:Conversation)=sources.find{it.id==conversation.sourceId}?.scope(io.binding()).orEmpty()+"\u0000"+conversation.id
  fun captureUnread(conversation:Conversation,pending:Set<String>?,forced:Boolean,known:Boolean,evidence:String){
   val key=evidence+"\u0000"+unreadScope(conversation)
@@ -65,7 +67,7 @@ class AgentWorkspace(
 
  private fun saveReadingPosition(){if(activationTarget.isNotEmpty()&&session.isNotEmpty())readingPositions[activationTarget]=ReadingPosition(historyOffset,list.firstVisiblePosition,list.getChildAt(0)?.top?:0,followLatest)}
  fun firstUnread(){
-  hideNavigationKeyboard();userScrolling=false;keyboardOrigin=null
+  hideNavigationKeyboard();latestAfterLayout=null;userScrolling=false;keyboardOrigin=null
   if(!unreadKnown||historyLoading)return
   if(unreadTarget.location==UnreadLocation.UNKNOWN){AgentUnreadMonitor.scan();refreshManual();return}
   if(historyFailed||lastError!=null&&unreadTarget.location==UnreadLocation.OUTSIDE){seekingFirst=true;followLatest=false;loadHistory(failedHistoryOffset?:historyOffset);return}
@@ -82,7 +84,7 @@ class AgentWorkspace(
   }
  }
  private fun hideNavigationKeyboard(){(context.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)?.hideSoftInputFromWindow(windowToken,0)}
- fun jumpLatest(){hideNavigationKeyboard();userScrolling=false;keyboardOrigin=null;seekingFirst=false;followLatest=true;restoringPosition=null;loadHistory(0)}
+ fun jumpLatest(){hideNavigationKeyboard();latestAfterLayout=null;userScrolling=false;keyboardOrigin=null;seekingFirst=false;followLatest=true;restoringPosition=null;loadHistory(0)}
  private val unreadNavigation by lazy{UnreadNavigationView(context,{firstUnread()},{jumpLatest()})}
  fun compactTyping(value:Boolean){unreadNavigation.visibility=if(value)GONE else VISIBLE}
  private fun renderUnreadNavigation(){
@@ -130,15 +132,24 @@ class AgentWorkspace(
  private val controls=LinearLayout(context).apply{orientation=VERTICAL}
  private val rows:AgentRows=AgentRows(context){index->list.setSelection(index)}
  private val list:ListView=object:ListView(context){
+  override fun onLayout(changed:Boolean,l:Int,t:Int,r:Int,b:Int){
+   super.onLayout(changed,l,t,r,b)
+   val target=latestAfterLayout?:return
+   post{
+    if(latestAfterLayout!==target)return@post
+    latestAfterLayout=null
+    if(epoch==target.epoch&&snapshotVersion==target.snapshot&&followLatest&&historyOffset==0&&!historyLoading)setSelection(count-1)
+   }
+  }
   override fun dispatchKeyEvent(event:KeyEvent):Boolean {
    val navigation=event.action==KeyEvent.ACTION_DOWN&&event.keyCode in setOf(KeyEvent.KEYCODE_DPAD_UP,KeyEvent.KEYCODE_DPAD_DOWN,KeyEvent.KEYCODE_PAGE_UP,KeyEvent.KEYCODE_PAGE_DOWN,KeyEvent.KEYCODE_MOVE_HOME,KeyEvent.KEYCODE_MOVE_END)
-   if(navigation)keyboardOrigin=firstVisiblePosition to (getChildAt(0)?.top?:0)
+   if(navigation){latestAfterLayout=null;keyboardOrigin=firstVisiblePosition to (getChildAt(0)?.top?:0)}
    return try{super.dispatchKeyEvent(event)}finally{keyboardOrigin=null}
   }
  }.apply{
   adapter=rows;dividerHeight=0
   setOnScrollListener(object:AbsListView.OnScrollListener{
-   override fun onScrollStateChanged(view:AbsListView?,state:Int){rows.viewport();userScrolling=state!=AbsListView.OnScrollListener.SCROLL_STATE_IDLE;if(userScrolling)restoringPosition=null}
+   override fun onScrollStateChanged(view:AbsListView?,state:Int){rows.viewport();userScrolling=state!=AbsListView.OnScrollListener.SCROLL_STATE_IDLE;if(userScrolling){restoringPosition=null;latestAfterLayout=null}}
    override fun onScroll(view:AbsListView?,first:Int,visible:Int,total:Int){
     rows.viewport()
     val movedByKey=keyboardOrigin?.let{it!=(first to (view?.getChildAt(0)?.top?:0))}==true
@@ -286,7 +297,7 @@ class AgentWorkspace(
     val destination=agentUnreadDestination(if(unreadKnown)unreadPending else null,pages,unreadForced)
     unreadDestinationOffset=destination.offset;unreadTarget=destination.target
     val divider=unreadTarget.id?.takeIf{unreadDestinationOffset==offset}?.let{"history:$it"};rows.setUnread(divider)
-    rows.update(nextRows);displayedUnreadIdentities=agentUnreadIdentities(page,runs,System.currentTimeMillis());rows.setActive(visible()&&!authPaused&&source?.let{it.enabled&&it.canSend}==true);if(seekingFirst&&!historyLoading&&unreadTarget.location==UnreadLocation.READY){seekingFirst=false;firstUnread()}else if(seekingFirst&&!historyLoading){seekingFirst=false;list.setSelectionFromTop(first,y)}else if(follow&&offset==0)list.setSelection(rows.count-1)else list.setSelectionFromTop(first,y);restoringPosition=null;latestRun=run;selectedRun=run?.optString("id").orEmpty();runStates=(runs+listOfNotNull(run)).associateBy{it.getString("id")};admissionUncertain=unresolved;claimedControls=claimed;currentControls=pending;renderControls();renderStatus();list.post{onReadPositionChanged()};if(run!=null&&visible()&&!authPaused)observe(run)}
+    rows.update(nextRows);displayedUnreadIdentities=agentUnreadIdentities(page,runs,System.currentTimeMillis());rows.setActive(visible()&&!authPaused&&source?.let{it.enabled&&it.canSend}==true);if(seekingFirst&&!historyLoading&&unreadTarget.location==UnreadLocation.READY){seekingFirst=false;firstUnread()}else if(seekingFirst&&!historyLoading){seekingFirst=false;list.setSelectionFromTop(first,y)}else if(follow&&offset==0){latestAfterLayout=LatestLayout(g,version);list.setSelection(rows.count-1)}else list.setSelectionFromTop(first,y);restoringPosition=null;latestRun=run;selectedRun=run?.optString("id").orEmpty();runStates=(runs+listOfNotNull(run)).associateBy{it.getString("id")};admissionUncertain=unresolved;claimedControls=claimed;currentControls=pending;renderControls();renderStatus();list.post{onReadPositionChanged()};if(run!=null&&visible()&&!authPaused)observe(run)}
   }catch(e:Exception){main.post{if(epoch==g){lastError=AgentFailure(code="agent_local_storage_error");renderStatus()}}}}
  }
  fun refresh(){val s=source?:return;if(!visible()||!protocol||session.isEmpty()||refreshOwner!=null||historyLoading||authPaused||System.currentTimeMillis()<retryAt||!io.configured())return;val owner=Any();val cancellation=AgentCancellation();refreshCancel=cancellation;refreshOwner=owner;val selected=selectedRun;val offset=historyOffset;val binding=server;val id=session;val g=epoch;val force=refreshNative;refreshNative=false;val explicitlySelected=selectedExplicit;val scope=s.scope(binding)

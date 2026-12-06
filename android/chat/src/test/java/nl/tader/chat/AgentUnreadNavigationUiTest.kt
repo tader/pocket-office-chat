@@ -98,6 +98,17 @@ class AgentUnreadNavigationUiTest {
   val list=field("list").get(workspace) as ListView;list.requestFocus();list.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN,KeyEvent.KEYCODE_DPAD_UP));list.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP,KeyEvent.KEYCODE_DPAD_UP));snapshot()
   assertFalse("A no-op direction key must not lend intent to the next layout",field("followLatest").getBoolean(workspace));workspace.jumpLatest();assertTrue(field("followLatest").getBoolean(workspace))
  }
+ @Test fun latestAfterHistoryRefreshMovesToTheFinalRowAfterNativeLayout(){
+  val messages=JSONArray();for(n in 1..40)messages.put(JSONObject().put("id",if(n==2)"newer"else "row-$n").put("role","assistant").put("content","Synthetic response $n"))
+  store.putHistory(source.scope("binding"),"session",JSONObject().put("page",JSONObject().put("pagination",JSONObject().put("offset",0)).put("data",messages)))
+  workspace.captureUnread(conversation,setOf("message:newer"),false,true,"layout-dataset");snapshot()
+  val root=activity.window.decorView
+  fun layout(){root.measure(View.MeasureSpec.makeMeasureSpec(1920,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(1080,View.MeasureSpec.EXACTLY));root.layout(0,0,1920,1080);drain()}
+  layout();workspace.firstUnread();layout()
+  val list=field("list").get(workspace) as ListView;assertTrue(list.lastVisiblePosition<list.count-1)
+  makeVisible();failHistory=false;workspace.jumpLatest();drain();layout();layout()
+  assertEquals(list.count-1,list.lastVisiblePosition);assertTrue(field("followLatest").getBoolean(workspace))
+ }
  @Test fun responseNoLongerProjectedAsVisibleCannotBecomeTheUnreadDestination(){
   store.putHistory(source.scope("binding"),"session",JSONObject().put("page",JSONObject().put("pagination",JSONObject().put("offset",0)).put("data",JSONArray().put(JSONObject().put("id","newer").put("role","assistant").put("display_kind","reasoning").put("content","Hidden reasoning")))))
   workspace.captureUnread(conversation,setOf("message:newer"),false,true,"redacted-dataset");snapshot()
