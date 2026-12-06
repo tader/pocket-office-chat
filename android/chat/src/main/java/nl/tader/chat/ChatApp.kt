@@ -323,7 +323,7 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
   var ancestor:android.view.ViewParent?=parent
   while(ancestor!=null){if(ancestor is EpocShell){val frame=android.graphics.Rect();getWindowVisibleDisplayFrame(frame)
    val ime=if(android.os.Build.VERSION.SDK_INT>=30)rootWindowInsets?.isVisible(android.view.WindowInsets.Type.ime())==true else conversationLegacyImeVisible(resources.displayMetrics.heightPixels,frame.height(),resources.displayMetrics.density)
-   ancestor.focusContent(tableOpen&&ime&&ancestor.height<dp(248));return
+   ancestor.focusContent(tableOpen&&ime&&ancestor.height<dp(320));return
   };ancestor=ancestor.parent}
  }
  private fun render(forceFollow:Boolean=false){
