@@ -16,6 +16,10 @@ internal class ChatTranscript(context:Context):ScrollView(context){
  private data class Position(val y:Int,val follow:Boolean)
  private var pending:Position?=null
  private var prepend:Pair<Int,Int>?=null
+ private var anchor:View?=null
+ fun jumpTo(view:View){anchor=view;pending=Position(0,false);prepend=null;requestLayout()}
+ fun jumpLatest(){anchor=null;prepend=null;restore(0,true)}
+ override fun onViewRemoved(child:View){super.onViewRemoved(child);anchor=null;prepend=null}
  fun preservePrepend(y:Int,height:Int){prepend=y to height}
  var onLatest:(()->Unit)?=null
  private var following=true
@@ -32,7 +36,7 @@ internal class ChatTranscript(context:Context):ScrollView(context){
  override fun onLayout(changed:Boolean,l:Int,t:Int,r:Int,b:Int){
   val target=pending?:Position(scrollY,following)
   layingOut=true
-  try{super.onLayout(changed,l,t,r,b);val anchor=prepend;scrollTo(0,if(anchor!=null)anchor.first+((getChildAt(0)?.height?:0)-anchor.second).coerceAtLeast(0)else if(target.follow)end()else target.y);prepend=null;following=if(anchor!=null)false else target.follow;pending=null;if(following)onLatest?.invoke()}finally{layingOut=false}
+  try{super.onLayout(changed,l,t,r,b);val older=prepend;val destination=anchor;scrollTo(0,if(destination!=null)destination.top else if(older!=null)older.first+((getChildAt(0)?.height?:0)-older.second).coerceAtLeast(0)else if(target.follow)end()else target.y);prepend=null;anchor=null;following=if(older!=null||destination!=null)false else target.follow;pending=null;if(following)onLatest?.invoke()}finally{layingOut=false}
  }
 }
 

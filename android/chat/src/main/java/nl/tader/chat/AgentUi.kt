@@ -253,13 +253,22 @@ internal class AgentMessageView(context:Context):android.widget.FrameLayout(cont
  fun bind(row:AgentRow){val next=row.body.orEmpty();if(role==row.role&&body==next)return;role=row.role.orEmpty();body=next;removeAllViews();val shown=if(next.length>24000)AgentUi.word(AgentWord.PREVIEW)+"\n"+next.takeLast(24000)else next;addView(chatBubble(context,JSONObject().put("text",shown).put("isOwn",role=="user").put("state","")));setOnLongClickListener{AgentUi.detail(context,next);true}}
 }
 internal class AgentRows(private val context:Context,private val onToggle:(Int)->Unit={}):BaseAdapter(){
- private var rows=emptyList<AgentRow>();private var projected=emptyList<AgentRow>();private var admissionPending=false;private var scope="";private var active=false;private val views=mutableListOf<java.lang.ref.WeakReference<AgentActivityView>>();private var detailDialog:AlertDialog?=null
+ private var unreadKey:String?=null;private var rows=emptyList<AgentRow>();private var projected=emptyList<AgentRow>();private var admissionPending=false;private var scope="";private var active=false;private val views=mutableListOf<java.lang.ref.WeakReference<AgentActivityView>>();private var detailDialog:AlertDialog?=null
  internal var activityExpanded=false;private set
  val activityCommand=EpocCommand(AgentWord.ACTIVITY.nl,id="chat.agent.activity",group="Beeld",menuPath=listOf("Hermes"),enabledNow={rows.any{it.activity!=null}},checkedNow={activityExpanded}){toggleActivity()}
  fun setScope(value:String){if(scope!=value){scope=value;activityExpanded=false;dismissDetails();setActive(false)}}
  fun update(next:List<AgentRow>){projected=next;applyRows()}
+ fun setUnread(key:String?){if(unreadKey!=key){unreadKey=key;applyRows()}}
  fun setAdmissionPending(value:Boolean){if(admissionPending!=value){admissionPending=value;applyRows()}}
- private fun applyRows(){val next=if(!admissionPending)projected else if(projected.any{it.activity!=null}){val last=projected.indexOfLast{it.activity!=null};projected.mapIndexed{n,r->if(n==last)r.copy(activity=r.activity!!.copy(busy=true))else r}}else projected+AgentRow("activity","",activity=AgentActivity(0,false,AgentCoverage.UNKNOWN,true,emptyList()));if(rows==next)return;rows=next;if(rows.none{it.activity!=null})views.mapNotNull{it.get()}.forEach{it.bind(null,false,false)};notifyDataSetChanged()}
+ private fun applyRows(){
+  val marked=projected.flatMap{if(it.key==unreadKey)listOf(AgentRow("unread-divider",""),it)else listOf(it)}
+  val next=if(!admissionPending)marked else if(marked.any{it.activity!=null}){
+   val last=marked.indexOfLast{it.activity!=null};marked.mapIndexed{n,r->if(n==last)r.copy(activity=r.activity!!.copy(busy=true))else r}
+  }else marked+AgentRow("activity","",activity=AgentActivity(0,false,AgentCoverage.UNKNOWN,true,emptyList()))
+  if(rows==next)return
+  rows=next;if(rows.none{it.activity!=null})views.mapNotNull{it.get()}.forEach{it.bind(null,false,false)}
+  notifyDataSetChanged()
+ }
 
  fun setActive(value:Boolean){active=value;views.removeAll{it.get()==null};views.mapNotNull{it.get()}.forEach{it.active(value)}}
  fun viewport(){views.mapNotNull{it.get()}.forEach{it.dots.sync()}}
@@ -276,10 +285,11 @@ internal class AgentRows(private val context:Context,private val onToggle:(Int)-
  override fun getCount()=rows.size
  override fun getItem(position:Int)=rows[position]
  override fun getItemId(position:Int)=position.toLong()
- override fun getViewTypeCount()=3
- override fun getItemViewType(position:Int)=if(rows[position].activity!=null)2 else if(rows[position].role!=null)1 else 0
+ override fun getViewTypeCount()=4
+ override fun getItemViewType(position:Int)=if(rows[position].key=="unread-divider")3 else if(rows[position].activity!=null)2 else if(rows[position].role!=null)1 else 0
  override fun getView(position:Int,convertView:View?,parent:ViewGroup):View{
   val row=rows[position]
+  if(row.key=="unread-divider")return unreadDivider(context)
   if(row.activity!=null){val view=convertView as?AgentActivityView?:AgentActivityView(context,activityCommand,{itemDetails(it)},{allDetails(it)},{showFailure(it)}).also{views+=java.lang.ref.WeakReference(it)};view.bind(row.activity,activityExpanded,active);return view}
   if(row.role!=null)return(convertView as?AgentMessageView?:AgentMessageView(context)).apply{bind(row)}
   return(convertView as?TextView?:PocketEmoji.view(context).apply{setPadding(12,8,12,8);textSize=14f;setTextIsSelectable(true);UiStyle.watch(this,"agent-row-theme"){setTextColor(UiStyle.current().ink);setBackgroundColor(UiStyle.current().paper)}}).apply{Ui.watch(this,"agent-row"){PocketEmoji.bind(this,(row.word?.let{AgentUi.word(it)+"\n"}?:"")+(if(row.text.length>24000)AgentUi.word(AgentWord.PREVIEW)+"\n"+row.text.takeLast(24000)else row.text))};setOnLongClickListener{AgentUi.detail(context,row.text);true}}
