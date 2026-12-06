@@ -1,0 +1,62 @@
+package nl.tader.chat
+
+import android.os.Looper
+import android.view.*
+import android.widget.*
+import nl.tader.toolkit.*
+import org.json.*
+import org.junit.*
+import org.junit.Assert.*
+import org.junit.runner.RunWith
+import org.robolectric.*
+import org.robolectric.annotation.Config
+import java.util.concurrent.*
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk=[27],qualifiers="w960dp-h480dp-land-xhdpi")
+class UnreadWorkspaceTest {
+ private lateinit var activity:EpocActivity
+ private lateinit var store:ChatStore
+ private lateinit var workspace:View
+ private fun all(v:View):List<View> = listOf(v)+if(v is ViewGroup)(0 until v.childCount).flatMap{all(v.getChildAt(it))}else emptyList()
+ private fun get(name:String)=workspace.javaClass.getDeclaredField(name).apply{isAccessible=true}.get(workspace)
+ private fun invoke(name:String)=workspace.javaClass.getDeclaredMethod(name).apply{isAccessible=true}.invoke(workspace)
+ private fun render(){workspace.javaClass.getDeclaredMethod("render",Boolean::class.javaPrimitiveType).apply{isAccessible=true}.invoke(workspace,false)}
+ private fun drain(){repeat(4){for(name in listOf("storage","unreadWorker"))(workspace.javaClass.getDeclaredField(name).apply{isAccessible=true}.get(null) as ExecutorService).submit{}.get(5,TimeUnit.SECONDS);Shadows.shadowOf(Looper.getMainLooper()).idle()}}
+ @Before fun setup(){
+  LiveUpdates.active=false;LiveUpdates.ready=false;activity=Robolectric.buildActivity(EpocActivity::class.java).setup().visible().get();Ui.setLanguage(activity,"en")
+  activity.getSharedPreferences("chat-server",0).edit().clear().commit();activity.getSharedPreferences("chat-ui",0).edit().clear().putString("tabs","[\"chat\",\"other\"]").putString("active","chat").commit();activity.deleteDatabase("chat.sqlite")
+  store=ChatStore(activity);store.put("chat","Channel","Synthetic","human",sourceId="one");store.put("other","Other","Synthetic","human",sourceId="two")
+  fun row(id:String,time:Long,thread:String="")=JSONObject().put("id",id).put("text",id).put("created",time).put("threadId",thread)
+  store.receive("chat",JSONArray().put(row("read",10)));store.markRead("chat")
+  store.receive("chat",JSONArray().put(row("root",20)).put(row("reply",30,"root")))
+  store.saveUnreadOwner(ChatStore.UnreadOwner(UnreadDatabaseBinding.key("")));UnreadDatabaseBinding.read(activity,"",store)
+  activity.open(ChatApp());workspace=all(activity.window.decorView).first{it.javaClass.simpleName=="ChatWorkspace"};drain()
+  val key=invoke("boundaryKey") as String
+  @Suppress("UNCHECKED_CAST") val coverage=get("historyCoverage") as MutableMap<String,UnreadHistory>
+  coverage[key]=UnreadHistory(10,true,setOf("remote:chat:read","remote:chat:root","remote:chat:reply"));render()
+ }
+ @After fun cleanup(){activity.finish();drain();(get("store") as ChatStore).close();store.close()}
+ @Test fun ownReadAndMetadataRefreshKeepPreAckBoundaryAndManualUnreadRemovesDivider(){
+  assertEquals("remote:chat:root",(invoke("unreadTarget") as UnreadTarget).id)
+  workspace.javaClass.getDeclaredMethod("acknowledge",String::class.java,Boolean::class.javaPrimitiveType).apply{isAccessible=true}.invoke(workspace,"chat",false)
+  assertEquals(0,store.unread("chat"));invoke("metadataReadComplete");drain()
+  assertEquals("remote:chat:root",(invoke("unreadTarget") as UnreadTarget).id)
+  assertTrue(all(workspace).any{it.tag=="chat.unread.divider"})
+  invoke("firstUnread");assertFalse((get("scroll") as ChatTranscript).followsLatest())
+  invoke("markUnread");assertEquals(UnreadLocation.FORCED,(invoke("unreadTarget") as UnreadTarget).location);assertTrue(all(workspace).none{it.tag=="chat.unread.divider"})
+ }
+ @Test fun navigatorHighlightDoesNotAcknowledgeAndDraftCursorAndFollowSurviveSwitch(){
+  val input=get("input") as EditText;input.setText("Retain this draft");input.setSelection(4);val scroll=get("scroll") as ChatTranscript;scroll.getChildAt(0).minimumHeight=5000;scroll.restore(100,false)
+  workspace.javaClass.getDeclaredMethod("choose",JSONObject::class.java).apply{isAccessible=true}.invoke(workspace,null);drain();val table=all(workspace).filterIsInstance<ConversationTable>().single();val search=all(table).filterIsInstance<EditText>().first();search.setText("Other");drain()
+  assertEquals(2,store.unread("chat"));assertEquals("chat",get("active"))
+  val activate=workspace.javaClass.getDeclaredMethod("activate",String::class.java).apply{isAccessible=true};activate.invoke(workspace,"other");drain();activate.invoke(workspace,"chat");drain()
+  assertEquals("Retain this draft",input.text.toString());assertEquals(4,input.selectionStart);assertFalse(scroll.followsLatest());assertEquals(100,scroll.position())
+  invoke("jumpLatest");assertTrue(scroll.followsLatest())
+ }
+ @Test fun blockedRestoreRemovesBoundaryAndPreventsAcknowledgement(){
+  UnreadDatabaseBinding.block(activity,store);drain();assertEquals(UnreadLocation.UNKNOWN,(invoke("unreadTarget") as UnreadTarget).location)
+  workspace.javaClass.getDeclaredMethod("acknowledge",String::class.java,Boolean::class.javaPrimitiveType).apply{isAccessible=true}.invoke(workspace,"chat",false)
+  assertEquals(2,store.unread("chat"));assertTrue(all(workspace).none{it.tag=="chat.unread.divider"})
+ }
+}

@@ -32,3 +32,47 @@ The second increment shares title/source rows, read filters, selection identitie
 The local source picker uses the same rows and keys in a keyboard-aware search window. The software keyboard's Done action opens the highlighted result, and full-screen IME extraction is disabled for search fields. In very short typing viewports the picker temporarily hides its header/filters and source captions to leave a complete result touch target; the full source remains in the accessible label and returns when the keyboard closes. Source-ID scope is unchanged while typing.
 
 In the compact overview, opening the software keyboard temporarily focuses the conversation content by hiding the workspace top bar and command rail when needed. Closing search restores them without changing saved chrome preferences. Empty results show a recovery message and cannot be opened. Filters and keyboard viewport listeners are released when the overview leaves the window.
+
+## First unread and latest
+
+`Ctrl+U` (First unread) returns to the unread boundary captured before this
+workspace acknowledges the conversation. `Ctrl+End` (Jump to latest) resumes
+following incoming messages. Both actions are also native buttons above the
+composer. The unread divider is inserted immediately before the identified
+message and is hidden during a text search. Selecting a navigator row with the
+arrow keys does not open or acknowledge it.
+
+Human chat uses the existing local, conversation-wide `through` timestamp and
+its strict `created > through` predicate. This is the app's read checkpoint,
+not a claim about a messaging service's remote read receipts. A visit retains
+its pre-acknowledgement checkpoint through incoming messages, metadata sync and
+scope switches; a changed external checkpoint replaces it. Threads inherit an
+existing conversation visit boundary, then keep their own draft, cursor, scroll
+and follow state. Viewing a thread does not advance the conversation-wide
+checkpoint, because that would acknowledge messages outside the thread.
+
+A cached last page alone cannot establish the first unread message. Fetched
+history must reach the checkpoint or exhaust the provider's history, and the
+candidate identity must be present in that verified history. First unread can
+load one older page at a time; it reports loading, retry or unavailable history
+and jumps when the boundary is found. If a newer page no longer overlaps the
+previous fetched range, coverage starts over. Missing or restricted provider
+history can prevent a precise boundary. A manual unread mark has no message
+identity and displays an explanation instead of a divider. An explicit Jump to
+latest can resume normal acknowledgement after a manual unread mark.
+
+Agent navigation captures the unread monitor's pending assistant response IDs
+before acknowledgement. Questions and approvals remain independent attention
+items and are never substituted for a response boundary. Every captured pending
+response must be located in the native history pages before the earliest one is
+named; missing IDs remain outside available history. Older/Newer page offsets
+and native row order determine the destination. Offset paging is provider
+controlled: if a response disappears or is not returned, the client cannot
+reconstruct its position. The monitor baselines pre-existing responses on its
+first observation, so it cannot infer unread activity from before that baseline.
+
+Navigation evidence is scoped by server credentials, dataset generation, source,
+conversation and thread (and by the agent source's full profile binding).
+Unverified or restored datasets expose no message boundary and cannot be
+automatically acknowledged. Drafts remain available during loading and errors.
+No new dependency or persisted read-state format is introduced.

@@ -22,6 +22,8 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
   EpocCommand("Gesprekken",id="chat.choose",group="Beeld",shortcutKey=KeyEvent.KEYCODE_K,shortcutLabel="Ctrl+K"){choose()},
   EpocCommand("Ongelezen gesprekken",id="chat.choose.unread",group="Beeld",shortcutKey=KeyEvent.KEYCODE_K,shortcutShift=true,shortcutLabel="Ctrl+Shift+K"){chooseUnread()},
   EpocCommand("Volgend ongelezen gesprek",id="chat.nextUnread",group="Beeld",shortcutKey=KeyEvent.KEYCODE_U,shortcutShift=true,shortcutLabel="Ctrl+Shift+U"){nextUnread()},
+  EpocCommand("Eerste ongelezen",id="chat.firstUnread",group="Beeld",shortcutKey=KeyEvent.KEYCODE_U,shortcutLabel="Ctrl+U",enabledNow={active.isNotEmpty()}){firstUnread()},
+  EpocCommand("Naar nieuwste",id="chat.latest",group="Beeld",shortcutKey=KeyEvent.KEYCODE_MOVE_END,shortcutLabel="Ctrl+End",enabledNow={active.isNotEmpty()}){jumpLatest()},
   EpocCommand("Gesprekstabel links",id="chat.table.split",group="Beeld",checkedNow={prefs.getBoolean("tableSplit",false)}){prefs.edit().putBoolean("tableSplit",!prefs.getBoolean("tableSplit",false)).apply();render()},
   EpocCommand("Terug naar gesprek",id="chat.table.back",group="Beeld",shortcutLabel="Esc",enabledNow={tableOpen&&active.isNotEmpty()}){tableOpen=false;render();focusComposer()},
   EpocCommand("Oudere berichten laden",id="chat.older",group="Beeld",menuPath=listOf("Geschiedenis"),shortcutKey=KeyEvent.KEYCODE_PAGE_UP,shortcutLabel="Ctrl+PageUp",enabledNow={active.isNotEmpty()}){older()},
@@ -55,6 +57,8 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
   return base.map(::navigationCommand)+agent.filterNot{it.id=="chat.choose"}+open.mapNotNull{id->store.conversation(id)?.let{c->EpocCommand(label(c),id="chat.tab.$id",group="Beeld",menuPath=listOf("Tabs","Open gesprekken"),checkedNow={active==id}){activate(id)}}}}
  private fun navigationCommand(command:EpocCommand)=when(command.id){
   "chat.choose.unread"->command.copy(label=UiStyle.label("Unread conversations","Ongelezen gesprekken"))
+  "chat.firstUnread"->command.copy(label=unreadWords("First unread","Eerste ongelezen"))
+  "chat.latest"->command.copy(label=unreadWords("Jump to latest","Naar nieuwste"))
   "chat.nextUnread"->command.copy(label=UiStyle.label("Next unread conversation","Volgend ongelezen gesprek"))
   else->command
  }
@@ -93,6 +97,58 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
  private fun scope()=store.scope(active,thread)
  private val cursors=mutableMapOf<String,String?>()
  private val limits=mutableMapOf<String,Int>()
+ private val unreadBoundaries=UnreadBoundaries()
+ private val boundaryScopes=mutableMapOf<String,MutableSet<String>>()
+ private val historyCoverage=mutableMapOf<String,UnreadHistory>()
+ private var seekingUnread:String?=null
+ private fun boundaryKey()=evidenceKey(scope())
+ private fun evidenceKey(selectedScope:String):String {
+  val c=current();val owner=store.unreadOwner()
+  return listOf(transport.activeBinding(),owner?.dataset,owner?.generation,c?.sourceId,selectedScope).joinToString("\u0000")
+ }
+ private fun checkpoint():ReadCheckpoint? {
+  if(active.isEmpty()||metadataBusy||!UnreadDatabaseBinding.readsReady(context)||UnreadDatabaseBinding.isBlocked(context))return null
+  val owner=store.unreadOwner()?:return null
+  if(owner.blocked||owner.owner!=UnreadDatabaseBinding.key(transport.activeBinding()))return null
+  val key=boundaryKey();boundaryScopes.getOrPut(active){mutableSetOf()}.add(key)
+  return unreadBoundaries.capture(key,store.readCheckpoint(active),if(thread.isNotEmpty())evidenceKey(active)else null)
+ }
+ private fun unreadTarget():UnreadTarget {
+  val cp=checkpoint();val coverage=historyCoverage[boundaryKey()]
+  val candidate=cp?.let{store.firstUnread(active,thread,it.through)}
+  val covered=coverage!=null&&(coverage.complete||cp!=null&&coverage.floor<=cp.through)&&(candidate==null||candidate in coverage.ids)
+  return humanUnreadTarget(cp,candidate,covered,scope() in fetching,scope() in historyErrors)
+ }
+ private fun acknowledge(id:String,onlyUnread:Boolean=false):Boolean {
+  // Capture before every automatic transition, including delayed metadata replay.
+  if(id!=active||checkpoint()==null||thread.isNotEmpty()||seekingUnread!=null)return false
+  val changed=if(onlyUnread)store.markReadIfUnread(id)else store.markRead(id)
+  unreadBoundaries.acknowledged(boundaryScopes[id].orEmpty(),store.readCheckpoint(id))
+  return changed
+ }
+ private val unreadNavigation by lazy{UnreadNavigationView(context,{firstUnread()},{jumpLatest()})}
+ fun firstUnread(){
+  if(agentMode()){agents!!.firstUnread();return}
+  val target=unreadTarget()
+  if(target.location==UnreadLocation.READY){
+   val id=target.id!!;query="";limits[scope()]=maxOf(limits[scope()]?:100,store.messageWindowSize(active,thread,id))
+   render();(messageViews.unreadMarker(scope(),id)?:messageViews.message(scope(),id))?.let{scroll.jumpTo(it)};return
+  }
+  if(target.location in setOf(UnreadLocation.OUTSIDE,UnreadLocation.RETRY,UnreadLocation.UNKNOWN)){
+   if(UnreadDatabaseBinding.isBlocked(context)){render();return}
+   seekingUnread=boundaryKey();readAfter.remove(scope())
+   if(target.location==UnreadLocation.UNKNOWN){seekingUnread=null;refresh();return}
+   if(scope() in cursors&&cursors[scope()]==null){seekingUnread=null;render();return}
+   fetchMessages(active,scope() in cursors)
+   if(scope() !in fetching)seekingUnread=null
+   render()
+  }
+ }
+ fun jumpLatest(){
+  seekingUnread=null;suppressRead=""
+  if(agentMode()){agents!!.jumpLatest();return}
+  query="";render(forceFollow=true);scroll.jumpLatest()
+ }
  private var metadataBusy=false
  private var deferredRead:Triple<String,String,String>?=null
  private fun deferRead():Boolean {if(!metadataBusy&&UnreadDatabaseBinding.readsReady(context))return false;deferredRead=Triple(active,thread,transport.activeBinding());return true}
@@ -118,7 +174,7 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
    if(UnreadDatabaseBinding.isBlocked(context)||!isAttachedToWindow||!hasWindowFocus()||tableOpen||active!=id||thread!=selectedThread||transport.activeBinding()!=binding||suppressRead==id)return@post
    if(metadataBusy||!UnreadDatabaseBinding.readsReady(context)){if(deferredRead==null)deferredRead=pending;return@post}
    if(agentMode())checkAgentRead()
-   else if(id.isNotEmpty()&&scroll.followsLatest()&&store.markRead(id)){render();syncMetadata()}
+   else if(id.isNotEmpty()&&scroll.followsLatest()&&acknowledge(id)){render();syncMetadata()}
   }
  }
 
@@ -198,8 +254,8 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
  private fun checkAgentRead(){
   val c=current()?:return;val workspace=agents?:return
   if(UnreadDatabaseBinding.isBlocked(context)||tableOpen||!agentMode()||suppressRead==c.id||!workspace.readingLatest(c.id))return
-  if(deferRead())return
-  if(store.markReadIfUnread(c.id)){render();syncMetadata()}
+  if(deferRead()||checkpoint()==null)return
+  if(acknowledge(c.id,true)){render();syncMetadata()}
   if((agentBadges[c.id]?:0)!=0){val displayed=agentIdentities[c.id].orEmpty().intersect(workspace.displayedIdentities());if(displayed.isNotEmpty())markAgentRead(c,displayed)}
  }
  private val area=LinearLayout(context)
@@ -212,7 +268,7 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
   execute={task->unreadWorker.execute(task)},post={task->handler.post(task)},
   changed={if(isAttachedToWindow)render()}
  )
- private val unreadObserver:()->Unit={handler.post{if(isAttachedToWindow){if(UnreadDatabaseBinding.isBlocked(context)){deferredRead=null;unreadSnapshots.stop();render()}else{unreadSnapshots.start(transport.activeBinding());replayDeferredRead()}}}}
+ private val unreadObserver:()->Unit={handler.post{if(isAttachedToWindow){if(UnreadDatabaseBinding.isBlocked(context)){unreadBoundaries.clear();boundaryScopes.clear();historyCoverage.clear();seekingUnread=null;deferredRead=null;unreadSnapshots.stop();render()}else{unreadSnapshots.start(transport.activeBinding());replayDeferredRead()}}}}
 
  private val activeInterest=ActiveChatInterest(
   schedule={delay,action->val task=Runnable{action()};handler.postDelayed(task,delay);{handler.removeCallbacks(task)}},
@@ -263,10 +319,11 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
    val width=(right-left).coerceAtLeast(0);val wide=width>=dp(600);if(width>0&&wide!=wideNavigation){wideNavigation=wide;handler.post{if(isAttachedToWindow)render()}}; val desired=minOf(dp(prefs.getInt("sideWidth",230)), (width*.36f).toInt()).coerceAtLeast(0)
    if(width>0 && sideScroll.layoutParams.width!=desired){sideScroll.layoutParams=sideScroll.layoutParams.apply{this.width=desired}}
   };area.addView(sideDivider,LayoutParams(dp(1).coerceAtLeast(1),-1));centre.addView(ContentZoom(context,"Chat",scroll),LayoutParams(-1,0,1f))
+  centre.addView(unreadNavigation,LayoutParams(-1,-2))
   centre.addView(warning)
   input.apply{hintUi("Bericht…");descriptionUi("Chat invoer");filters=arrayOf(InputFilter.LengthFilter(16000));setOnKeyListener{_,code,event->if(code==KeyEvent.KEYCODE_ENTER&&!event.isShiftPressed){if(event.action==KeyEvent.ACTION_DOWN)send();true}else false};addTextChangedListener(object:TextWatcher{override fun beforeTextChanged(s:CharSequence?,st:Int,c:Int,a:Int){};override fun onTextChanged(s:CharSequence?,st:Int,b:Int,c:Int){if(!changing){composer.refresh();handler.removeCallbacks(saveDraft);handler.postDelayed(saveDraft,200)}};override fun afterTextChanged(s:Editable?){} })}
   centre.addView(composer,LayoutParams(-1,-2).apply{setMargins(dp(6),dp(2),dp(6),dp(6))})
-  scroll.onLatest={handler.post{if(!tableOpen&&isAttachedToWindow&&hasWindowFocus()&&active.isNotEmpty()&&!agentMode()&&suppressRead!=active&&!UnreadDatabaseBinding.isBlocked(context)&&!deferRead()&&store.markRead(active)){render();syncMetadata()}}};area.addView(centre,LayoutParams(0,-1,1f));addView(area,LayoutParams(-1,0,1f));loadDraft();render();UiStyle.watch(this,"chat-theme"){setBackgroundColor(UiStyle.current().paper);warning.setTextColor(UiStyle.current().ink)}
+  scroll.onLatest={val selectedScope=scope();val selectedBinding=transport.activeBinding();handler.post{if(scope()==selectedScope&&transport.activeBinding()==selectedBinding&&!tableOpen&&isAttachedToWindow&&hasWindowFocus()&&active.isNotEmpty()&&!agentMode()&&suppressRead!=active&&!UnreadDatabaseBinding.isBlocked(context)&&!deferRead()&&acknowledge(active)){render();syncMetadata()}}};area.addView(centre,LayoutParams(0,-1,1f));addView(area,LayoutParams(-1,0,1f));loadDraft();render();UiStyle.watch(this,"chat-theme"){setBackgroundColor(UiStyle.current().paper);warning.setTextColor(UiStyle.current().ink)}
  }
  override fun onDetachedFromWindow(){picker?.dialog?.dismiss();store.removeUnreadObserver(unreadObserver);unreadSnapshots.stop();AgentUnreadMonitor.remove(agentListener);AgentUnreadMonitor.removeReadErrors(agentReadError);activeInterest.update(null,transport.activeBinding());directory.cancel();handler.removeCallbacks(saveDraft);handler.removeCallbacks(poll);persistDraft();super.onDetachedFromWindow()}
  fun cycle(back:Boolean){if(open.isNotEmpty()){val p=open.indexOf(active).coerceAtLeast(0);activate(open[(p+(if(back)open.size-1 else 1))%open.size])}}
@@ -285,7 +342,7 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
  private fun persistTabs(){prefs.edit().putString("tabs",JSONArray(open).toString()).putString("active",active).apply()}
  private fun loadDraft(){if(agentMode())return;changing=true;val(text,cursor)=draftCache.getOrPut(scope()){store.draft(scope())};input.setText(text);input.setSelection(cursor.coerceIn(0,text.length));savedDraft=Triple(scope(),text,input.selectionStart);changing=false}
  private fun focusComposer(){if(agentMode())agents?.focusComposer()else input.requestFocus()}
- private fun activate(id:String){if(id==active){persistDraft();tableOpen=false;render();focusComposer();return};agents?.suspendWork();persistDraft();if(id !in open)open+=id;active=id;tableOpen=false;suppressRead="";restoreThread();loadDraft();query="";persistTabs();render();fetchMessages(id);focusComposer()}
+ private fun activate(id:String){seekingUnread=null;if(id==active){persistDraft();tableOpen=false;render();focusComposer();return};agents?.suspendWork();persistDraft();if(id !in open)open+=id;active=id;tableOpen=false;suppressRead="";restoreThread();loadDraft();query="";persistTabs();render();fetchMessages(id);focusComposer()}
  fun closeTab(){agents?.suspendWork();persistDraft();val p=open.indexOf(active);open.remove(active);active=open.getOrNull(p.coerceAtMost(open.size-1))?:"";restoreThread();loadDraft();persistTabs();render()}
  private fun textButtonUi(source:String,action:()->Unit)=textButton(Ui.text(source),action).apply{textUi(source)}
  private fun textButton(text:String,action:()->Unit)=TextView(context).apply{
@@ -376,13 +433,15 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
 
   picker?.takeIf{it.dialog.isShowing}?.refreshUnread()
   val c=current();if(c?.kind=="agent")agentView()
-  val agent=agentMode();for(i in 0 until centre.childCount){val child=centre.getChildAt(i);child.visibility=if((child===agents)==agent)VISIBLE else GONE};if(agent&&c!=null){agents!!.activate(c);checkAgentRead()}
+  val agent=agentMode();for(i in 0 until centre.childCount){val child=centre.getChildAt(i);child.visibility=if((child===agents)==agent)VISIBLE else GONE};if(agent&&c!=null){agents!!.captureUnread(c,agentIdentities[c.id],store.isForcedUnread(c.id),checkpoint()!=null,boundaryKey());agents!!.activate(c);checkAgentRead()}
+  unreadNavigation.visibility=if(!agent&&c!=null&&!tableOpen)VISIBLE else GONE
+  if(!agent&&c!=null)unreadNavigation.bind(unreadTarget(),transport.configured()&&(!cursors.containsKey(scope())||cursors[scope()]!=null)&&!UnreadDatabaseBinding.isBlocked(context))
   destination.textUi{c?.let{Ui.format("Aan: %1\$s",label(it))+(if(thread.isEmpty())""else Ui.format(" · Thread %1\$s",thread))}?:Ui.text("Kies een gesprek via Ctrl+K")};input.isEnabled=c!=null&&(c.kind!="agent"||agents?.inventoryReady==true)
   warning.textUi{historyErrors[scope()]?.let{Ui.errorText(it)}?:if(lastError.contains("401")||lastError.contains("403")||lastError.contains("migratie vereist"))Ui.errorText(lastError)else ""};warning.visibility=if(!agent&&warning.text.isNotEmpty())VISIBLE else GONE
   if(!agent){
   val messages=if(c!=null){val rows=store.messages(active,thread,limits[scope()]?:100);val pending=localMessages[scope()].orEmpty();if(pending.isEmpty())rows else rows+pending.filter{p->rows.none{it.optString("id")==p.optString("id")}}}else null
   val restore=forceFollow||scope()!=renderedConversation||messages!==renderedMessages||query!=renderedQuery
-  if(c!=null){val content=messageViews.content(scope(),messages!!,query,c.conversationKind in directKinds);if(content!==transcript){scroll.removeView(transcript);transcript=content;scroll.addView(transcript)}}
+  if(c!=null){val content=messageViews.content(scope(),messages!!,query,c.conversationKind in directKinds,unreadTarget().takeIf{it.location==UnreadLocation.READY}?.id);if(content!==transcript){scroll.removeView(transcript);transcript=content;scroll.addView(transcript)}}
   else{scroll.removeView(transcript);transcript=LinearLayout(context).apply{orientation=VERTICAL};scroll.addView(transcript);transcript.addView(textButtonUi(if(transport.configured())"Open een gesprek via Nieuw, of kies een gesprek met Ctrl+K. Gesprekken van alle bronnen verschijnen hier." else "Verbind met je eigen server via Extra → Server instellen. Gesprekken van alle bronnen verschijnen hier."){if(transport.configured())newConversation()else configure()})}
   renderedConversation=scope();renderedMessages=messages;renderedQuery=query;if(restore)scroll.restore(oldScroll,follow)
   }
@@ -420,13 +479,47 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
  fun refresh(manual:Boolean=true){if(manual){unreadSnapshots.retry(transport.activeBinding());agents?.refreshManual();readAfter.remove(scope())}else agents?.refreshBinding();if(refreshing||!LiveUpdates.active||LiveUpdates.authenticationBlocked)return;if(!transport.configured()){if(manual)configure();return};refreshing=true;directory.refresh(force=manual);syncMetadata();transport.request("/v1/chat/conversations",null,{value->val a=value.optJSONArray("conversations")?:JSONArray();storage.execute{try{store.putAll(a);handler.post{refreshing=false;picker?.update(store.conversations());if(isAttachedToWindow){render();flush();if(active.isNotEmpty())fetchMessages(active)}}}catch(e:Exception){handler.post{refreshing=false;lastError=e.message?:"Lokale opslag";if(manual)host.error(lastError)}}}},{refreshing=false;lastError=it;if(manual)host.error(it)})}
  private val readAfter=mutableMapOf<String,Long>()
  private fun fetchMessages(id:String,older:Boolean=false){
-  val c=store.conversation(id)?:return;if(c.kind=="agent"&&(agents==null||agents?.inventoryReady!=true||agents?.handles(c.sourceId)==true))return;val selectedThread=if(id==active)thread else "";val key=store.scope(id,selectedThread)
+  val c=store.conversation(id)?:return
+  if(c.kind=="agent"&&(agents==null||agents?.inventoryReady!=true||agents?.handles(c.sourceId)==true))return
+  val selectedThread=if(id==active)thread else "";val key=store.scope(id,selectedThread)
   if(!isAttachedToWindow||!LiveUpdates.active||!c.enabled||!LiveUpdates.canRead(c.connection)||SystemClock.elapsedRealtime()<(readAfter[key]?:0L))return
   if(!transport.configured()||!fetching.add(key))return
+  val evidenceKey=boundaryKey();val binding=transport.activeBinding()
   val cursor=if(older)cursors[key]else null
   val path="/v1/chat/conversations/$id/messages"+listOfNotNull(selectedThread.takeIf{it.isNotEmpty()}?.let{"threadId="+android.net.Uri.encode(it)},cursor?.let{"cursor="+android.net.Uri.encode(it)}).joinToString("&").let{if(it.isEmpty())""else "?$it"}
-  transport.request(path,null,{v->storage.execute{try{val rows=v.optJSONArray("messages")?:JSONArray();store.receive(id,rows);handler.post{fetching.remove(key);readAfter.remove(key);historyErrors.remove(key);val next=v.optString("nextCursor").takeUnless{it.isEmpty()||it=="null"};if(older||key !in cursors)cursors[key]=next;if(older)limits[key]=(limits[key]?:100)+rows.length();if(active==id&&thread==selectedThread&&isAttachedToWindow){val y=scroll.position();val height=transcript.height;if(older)scroll.preservePrepend(y,height);render();if(!older&&!tableOpen&&scroll.followsLatest()&&hasWindowFocus()&&suppressRead!=id&&!UnreadDatabaseBinding.isBlocked(context)&&!deferRead()){store.markRead(id);syncMetadata()}}}}catch(e:Exception){handler.post{fetching.remove(key);lastError=e.message?:"Lokale opslag";historyErrors[key]=lastError;if(active==id)render()}}}},{fetching.remove(key);readAfter[key]=SystemClock.elapsedRealtime()+60000;historyErrors[key]=it;lastError=it;if(active==id)render()})
+  fun failed(error:String){
+   fetching.remove(key);if(seekingUnread==evidenceKey)seekingUnread=null
+   readAfter[key]=SystemClock.elapsedRealtime()+60000;historyErrors[key]=error;lastError=error
+   if(active==id)render()
+  }
+  transport.request(path,null,{v->storage.execute{try{
+   val rows=v.optJSONArray("messages")?:JSONArray()
+   transport.withBinding(binding){store.receive(id,rows)}
+   handler.post{
+    fetching.remove(key)
+    if(transport.activeBinding()!=binding)return@post
+    readAfter.remove(key);historyErrors.remove(key)
+    val next=v.optString("nextCursor").takeUnless{it.isEmpty()||it=="null"}
+    if(older||key !in cursors)cursors[key]=next
+    val floor=(0 until rows.length()).map{rows.getJSONObject(it).optLong("created",Long.MAX_VALUE)}.minOrNull()?:Long.MAX_VALUE
+    val previous=historyCoverage[evidenceKey]
+    val page=UnreadHistory(floor,next==null,(0 until rows.length()).map{"remote:$id:"+rows.getJSONObject(it).getString("id")}.toSet())
+    historyCoverage[evidenceKey]=previous?.merge(page,older)?:page
+    if(!older&&previous!=null&&previous.ids.none{it in page.ids})cursors[key]=next
+    if(older)limits[key]=(limits[key]?:100)+rows.length()
+    if(active==id&&thread==selectedThread&&boundaryKey()==evidenceKey&&isAttachedToWindow){
+     val y=scroll.position();val height=transcript.height
+     if(older)scroll.preservePrepend(y,height)
+     render()
+     if(seekingUnread==evidenceKey){seekingUnread=null;if(unreadTarget().location==UnreadLocation.READY)firstUnread()}
+     if(!older&&!tableOpen&&scroll.followsLatest()&&hasWindowFocus()&&suppressRead!=id&&!UnreadDatabaseBinding.isBlocked(context)&&!deferRead()){
+      if(acknowledge(id))syncMetadata()
+     }
+    }
+   }
+  }catch(e:Exception){handler.post{failed(e.message?:"Lokale opslag")}}}},{failed(it)})
  }
+
  fun older(){if(agentMode()){agents!!.older();return};val key=scope();if(active.isEmpty())return;if(key !in cursors){fetchMessages(active);return};if(cursors[key]==null){host.error("Geen oudere berichten beschikbaar bij deze bron.");return};fetchMessages(active,true)}
  fun reply(){val c=current()?:return;if(!c.contract||!c.canSend){host.error("Threads zijn niet beschikbaar voor dit gesprek.");return};val messages=store.messages(active,thread,limits[scope()]?:100).filter{it.optString("remoteId").isNotEmpty()&&(c.conversationKind=="channel"||it.optString("threadId").isNotEmpty())};if(messages.isEmpty()){host.error("Deze bron biedt voor de geladen berichten geen threads aan.");return};EpocDialogBuilder(context).titleUi("Antwoord in thread").setItems(messages.map{it.optString("text").take(100)}.toTypedArray()){_,n->val m=messages[n];persistDraft();replyTo=m.getString("remoteId");thread=m.optString("threadId").ifEmpty{replyTo};saveThread();loadDraft();render();fetchMessages(c.id);input.requestFocus()}.negativeUi("Annuleren",null).showUi()}
  private fun chooseReaction(){
@@ -473,7 +566,7 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
   transport.request("/v1/chat/reactions",request,{r->reactionPending.remove(target);if(isAttachedToWindow)render();when(r.optString("status")){"accepted"->fetchMessages(conversation);"rejected"->host.error(when(r.optString("code")){"unsupported","not_found"->"De chatdienst ondersteunt deze reactie op dit bericht niet.";"permission_denied"->"Geen toestemming om hier te reageren.";"invalid_request"->"Deze reactie wordt niet ondersteund door de chatdienst.";else->"Reactie geweigerd door de dienst."});else->host.error("Reactie onzeker; controleer de chatdienst voordat je opnieuw reageert.")}},{reactionPending.remove(target);if(isAttachedToWindow)render();host.error("Reactie niet bevestigd; controleer de chatdienst voordat je opnieuw reageert.")})
  }
  fun leaveThread(){if(thread.isEmpty())return;persistDraft();thread="";replyTo="";saveThread();loadDraft();render();fetchMessages(active)}
- fun markUnread(){if(active.isNotEmpty()){suppressRead=active;store.markRead(active,true);render();syncMetadata()}}
+ fun markUnread(){if(active.isNotEmpty()){seekingUnread=null;suppressRead=active;store.markRead(active,true);render();syncMetadata()}}
 
  private fun clipboardText():String=(context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager)?.primaryClip?.takeIf{it.itemCount>0}?.getItemAt(0)?.let{it.text?.toString()?:it.uri?.toString()}.orEmpty()
  /** Bijlage/Plak: the transport carries text only, so a clipboard item (text or a shared link/URI) is pasted at the cursor. */
