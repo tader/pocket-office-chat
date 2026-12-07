@@ -69,17 +69,27 @@ class AgentRecoveryTest {
   val secondJson=JSONObject(sourceJson.toString()).put("transport","fixture-reader")
   val second=AgentSource.parse(secondJson)!!
   val queries=CopyOnWriteArrayList<AgentQuery>()
+  val capabilities=java.util.concurrent.atomic.AtomicReference(setOf(AgentCapability.SESSIONS,AgentCapability.HISTORY))
   val unsupported=java.util.concurrent.atomic.AtomicInteger()
   fun unsupportedCall():Nothing { unsupported.incrementAndGet();error("Unsupported adapter call") }
   val reader=object:AgentProvider {
    override val id="fixture-reader"
    override val transport=id
-   override fun capabilities(server:JSONObject,source:AgentSource)=setOf(AgentCapability.SESSIONS,AgentCapability.HISTORY)
+   override fun capabilities(server:JSONObject,source:AgentSource)=capabilities.get()
    override fun read(io:AgentIo,binding:String,source:AgentSource,query:AgentQuery,cancel:AgentCancellation):JSONObject {
     queries+=query
+    val required=when(query){
+     is AgentQuery.Session->AgentCapability.SESSIONS
+     is AgentQuery.History->AgentCapability.HISTORY
+     is AgentQuery.Events,is AgentQuery.Run->AgentCapability.EVENTS
+     else->unsupportedCall()
+    }
+    if(required !in capabilities.get())unsupportedCall()
     return when(query){
      is AgentQuery.Session->JSONObject().put("id",query.id).put("sourceId",source.id)
      is AgentQuery.History->JSONObject().put("sessionId",query.session).put("page",JSONObject().put("data",JSONArray()))
+     is AgentQuery.Events->JSONObject().put("gap",true).put("gapAck","fixture-gap")
+     is AgentQuery.Run->run(query.id).also { capabilities.set(setOf(AgentCapability.EVENTS)) }
      else->unsupportedCall()
     }
    }
@@ -106,6 +116,26 @@ class AgentRecoveryTest {
   drain()
   assertFalse(editor.isEnabled)
   assertTrue(queries.any{it is AgentQuery.History})
+  capabilities.set(setOf(AgentCapability.HISTORY))
+  val beforeRefresh=queries.size
+  v.refresh()
+  drain()
+  assertTrue(queries.drop(beforeRefresh).any{it is AgentQuery.History})
+  assertFalse(queries.drop(beforeRefresh).any{it is AgentQuery.Session})
+
+  capabilities.set(setOf(AgentCapability.EVENTS,AgentCapability.HISTORY))
+  val secondScope=second.scope(io.binding())
+  store.putRun(secondScope,c.id,run().put("status","running").put("streamState","observing"))
+  val beforeRecovery=queries.size
+  call("snapshot")
+  drainStreams()
+  val recoveryQueries=queries.drop(beforeRecovery)
+  assertTrue(recoveryQueries.any{it is AgentQuery.Events})
+  assertTrue(recoveryQueries.any{it is AgentQuery.Run})
+  assertFalse(recoveryQueries.any{it is AgentQuery.History})
+  assertTrue(store.run(secondScope,"r")!!.optBoolean("clientGap"))
+  assertTrue(store.run(secondScope,"r")!!.isNull("clientGapAck"))
+
   val monitor = AgentUnreadMonitor
   AgentStore(activity).use { shared ->
    shared.putSource(io.binding(),second)
