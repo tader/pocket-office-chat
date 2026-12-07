@@ -46,8 +46,15 @@ internal class UnreadNavigationView(context:Context,first:()->Unit,latest:()->Un
   if(up)firstButton.visibility=VISIBLE
   if(!atLatest)latestButton.visibility=VISIBLE
   if(focused){val next=when{up&&firstButton.isEnabled->firstButton;!atLatest&&latestButton.isEnabled->latestButton;else->null};if(next==null||!next.requestFocus())focusFallback?.invoke()}
-  // INVISIBLE retains the slots: hiding a caret must not reflow the transcript or move scroll.
+  // Keep measurement stable, including native ListView layout/selection. Reposition
+  // only the unread target inside the reserved gutter when latest is hidden.
   firstButton.visibility=if(up)VISIBLE else INVISIBLE;latestButton.visibility=if(atLatest)INVISIBLE else VISIBLE
+  positionFirstCaret()
+ }
+ override fun onLayout(changed:Boolean,l:Int,t:Int,r:Int,b:Int){super.onLayout(changed,l,t,r,b);positionFirstCaret()}
+ private fun positionFirstCaret(){
+  firstButton.translationX=if(atLatest&&orientation==HORIZONTAL)(latestButton.left-firstButton.left).toFloat()else 0f
+  firstButton.translationY=if(atLatest&&orientation==VERTICAL)(latestButton.top-firstButton.top).toFloat()else 0f
  }
  private fun copy(){
   val action=when(target.location){UnreadLocation.RETRY->unreadWords("Retry unread","Ongelezen opnieuw");UnreadLocation.OUTSIDE->if(canLoad)unreadWords("Load first unread","Eerste ongelezen laden")else unreadWords("First unread","Eerste ongelezen");else->unreadWords("First unread","Eerste ongelezen")}
