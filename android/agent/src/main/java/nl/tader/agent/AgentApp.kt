@@ -29,9 +29,12 @@ internal class AgentHome(private val host:EpocHost):LinearLayout(host.activity),
  private val agent=AgentWorkspace(host,::openSession,onSourcesChanged={refreshDirectory()},onReadPositionChanged={checkRead()})
  private val table=ConversationTable(context,includeAttention=true,open={key->directory[key]?.let(::activate)},nextUnread={nextUnread()})
  private val navigation=listOf(
-  EpocCommand(AgentUi.word(AgentWord.SESSIONS),id="chat.choose",shortcutKey=KeyEvent.KEYCODE_K,shortcutLabel="Ctrl+K"){showSessions(ConversationFilter.ALL)},
-  EpocCommand(UiStyle.label("Unread sessions","Ongelezen sessies"),id="chat.choose.unread",group="Beeld",shortcutKey=KeyEvent.KEYCODE_K,shortcutShift=true,shortcutLabel="Ctrl+Shift+K"){showSessions(ConversationFilter.UNREAD)},
-  EpocCommand(UiStyle.label("Needs attention","Vraagt aandacht"),id="agent.attention",group="Beeld"){showSessions(ConversationFilter.ATTENTION)},
+  EpocCommand(AgentUi.word(AgentWord.SESSIONS),id="chat.choose"){showSessions(ConversationFilter.ALL)},
+  EpocCommand(UiStyle.label("Search sessions","Zoek sessies"),id="agent.sessions.search",group="Beeld",shortcutKey=KeyEvent.KEYCODE_K,shortcutLabel="Ctrl+K"){showSessions(ConversationFilter.ALL,true)},
+  EpocCommand(AgentUi.word(AgentWord.SESSIONS),id="agent.back.list",group="Beeld",enabledNow={!browsing&&current!=null}){showSessions(ConversationFilter.ALL)},
+  EpocCommand(UiStyle.label("Next unread session","Volgende ongelezen sessie"),id="chat.nextUnread",group="Beeld",shortcutKey=KeyEvent.KEYCODE_U,shortcutShift=true,shortcutLabel="Ctrl+Shift+U"){nextUnread()},
+  EpocCommand(UiStyle.label("Unread sessions","Ongelezen sessies"),id="chat.choose.unread",group="Beeld",shortcutKey=KeyEvent.KEYCODE_K,shortcutShift=true,shortcutLabel="Ctrl+Shift+K"){showSessions(ConversationFilter.UNREAD,true)},
+  EpocCommand(UiStyle.label("Needs attention","Vraagt aandacht"),id="agent.attention",group="Beeld"){showSessions(ConversationFilter.ATTENTION,true)},
   EpocCommand(UiStyle.label("Back to session","Terug naar sessie"),id="agent.back",group="Beeld",enabledNow={browsing&&current!=null}){browsing=false;renderLayout()},
   EpocCommand(UiStyle.label("First unread","Eerste ongelezen"),id="chat.firstUnread",group="Beeld",shortcutKey=KeyEvent.KEYCODE_U,shortcutLabel="Ctrl+U",enabledNow={current!=null&&!browsing}){agent.firstUnread()},
   EpocCommand(UiStyle.label("Jump to latest","Naar nieuwste"),id="chat.latest",group="Beeld",shortcutKey=KeyEvent.KEYCODE_MOVE_END,shortcutLabel="Ctrl+End",enabledNow={current!=null&&!browsing}){agent.jumpLatest()},
@@ -56,13 +59,13 @@ internal class AgentHome(private val host:EpocHost):LinearLayout(host.activity),
  private fun captureUnread(){val c=current?:return;val key=agentConversationKey(c);agent.captureUnread(c,identities[key],false,key in identities,io.binding())}
  private fun checkRead(){val c=current?:return;if(browsing||!agent.readingLatest(c.id))return;val displayed=identities[agentConversationKey(c)].orEmpty().intersect(agent.displayedIdentities()).filter{it.startsWith("message:")}.toSet();if(displayed.isNotEmpty())AgentUnreadMonitor.markRead(c,displayed)}
  private fun state(key:String):ConversationReadState {val pending=identities[key];val attention=badges[key] == -2;val unread=pending?.any{it.startsWith("message:")};return ConversationReadState(if(attention)-2 else if(unread==true)-1 else if(unread==false)0 else UNREAD_UNKNOWN,unread,attention)}
- private fun updateTable(){  val rows=directory.map{(key,c)->c.copy(id=key)};table.update(rows,current?.let(::agentConversationKey).orEmpty(),{state(it.id).badge},emptyMap(),identities.keys){state(it.id)}}
+ private fun updateTable(){  val rows=directory.map{(key,c)->c.copy(id=key)};table.update(rows,current?.let(::agentConversationKey).orEmpty(),{state(it.id).badge},store.activityTimes(io.binding()),identities.keys){state(it.id)}}
  private fun refreshDirectory(){
   directory=store.conversations(io.binding()).associateBy(::agentConversationKey)
   if(current==null){val source=prefs.getString("source",null);val provider=prefs.getString("provider",null);val id=prefs.getString("session",null);directory.values.firstOrNull{it.sourceId==source&&it.id==id&&(provider==null||it.provider==provider)}?.let{current=it;browsing=false}}
   updateTable();renderLayout();current?.let{agent.activate(it)}
  }
- private fun showSessions(mode:ConversationFilter){browsing=true;renderLayout();table.beginSearch(mode)}
+ private fun showSessions(mode:ConversationFilter,search:Boolean=false){browsing=true;renderLayout();if(search)table.beginSearch(mode)else table.restoreNavigation()}
  private fun nextUnread(){val keys=directory.keys.toList();val active=current?.let(::agentConversationKey);val start=keys.indexOf(active);for(step in 1..keys.size){val key=keys[(start+step)%keys.size];if(key!=active&&state(key).unread==true){activate(directory.getValue(key));return}}}
  private fun renderLayout(){
   val wide=width/resources.displayMetrics.density>=720&&!compactTyping

@@ -26,6 +26,19 @@ Agent uses the same list/detail pattern with session titles and source context, 
 
 Unread Up hides only when the authoritative oldest-unread top edge is visible. Down hides at the actual latest bottom; Up then occupies Down's anchor. Both shortcuts remain available; hidden controls leave touch/focus/accessibility navigation. Approvals remain separate from unread output, and unknown state is never represented as a precise count.
 
+### Screen and flow map
+
+| Surface | Entry and navigation | Recovery and state |
+| --- | --- | --- |
+| Chat setup | Connect through Core → review displayed server → Connect or Disconnect | Missing/old Core → compatible Core releases; unconfigured Core → Core server setup; denied/revoked access → persistent setup action |
+| Chat list | Search, integration, All/Unread/Read, Recent/Name → conversation | Returning retains query, filter, highlighted row and reading position; Ctrl+K explicitly starts discovery |
+| Chat detail | Human history → supported thread/reaction; draft → queued/accepted/uncertain/refused | Back dismisses IME first, then returns to list; uncertain sends retain their operation identity |
+| Agent list | Provider-qualified sessions; separate unread and attention → session | Missing capabilities stay disabled; unknown unread stays unknown; activity dates require authoritative timestamps |
+| Agent session | History/stream → send/cancel, approval/question when supported | Unsupported selection suspends dispatch and retains the prior session draft; session list return preserves navigation |
+| Global popup | Existing global shortcut → explicit context selection/capture → same qualified Agent session | Draft shared with full Agent; screenshot capture and document edits remain explicit; capability checks apply to recovery too |
+
+These are working product guidelines. The 36dp chrome remains compact; approval actions have at least 48dp effective height. Device keyboard, enlarged-text and accessibility verification must cover both the list/detail window sizes and transient states before rollout.
+
 ## Human broker protocol 1
 
 Minimum Core support is the signature-protected `nl.tader.pocketoffice.human-chat` provider and `HUMAN_CHAT` permission, protocol 1. Both packages must be signed by the same trusted publisher. Chat verifies the Core package, exported provider permission and signature. Core independently validates the caller UID, exact Chat package, signature and permission, plus explicit user setup approval. A same-signed sibling package is insufficient.

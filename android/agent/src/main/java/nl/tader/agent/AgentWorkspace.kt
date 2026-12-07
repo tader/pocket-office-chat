@@ -336,7 +336,7 @@ class AgentWorkspace(
  private fun renderControls(){
   controls.removeAllViews();val scope=source?.scope(server)?:return
   controlCommands.keys.retainAll(currentControls.map{"$scope/${it.identity}"}.toSet())
-  for(control in currentControls){val command=controlCommand(control);controls.addView(NativeToolbar.selector(context,command){AgentUi.word(if(control.kind=="clarify")AgentWord.QUESTION else AgentWord.APPROVAL)})}
+  for(control in currentControls){val command=controlCommand(control);controls.addView(NativeToolbar.selector(context,command){AgentUi.word(if(control.kind=="clarify")AgentWord.QUESTION else AgentWord.APPROVAL)}.apply{minimumHeight=dp(48);minHeight=dp(48)},LayoutParams(-1,-2))}
  }
  private fun snapshot(){val s=source?:return;val scope=s.scope(server);val id=session;if(id.isEmpty())return;val g=epoch;val version=++snapshotVersion;val selected=selectedRun;val offset=historyOffset
   work.execute{try{

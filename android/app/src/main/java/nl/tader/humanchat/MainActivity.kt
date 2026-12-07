@@ -23,10 +23,9 @@ class MainActivity:EpocActivity() {
   val command=views(root).filter{it.isShown}.filterIsInstance<EpocCommandProvider>().flatMap{it.menuCommands()}.firstOrNull{it.id=="chat.back.list"&&it.enabled&&(it.enabledNow?.invoke()!=false)}?:return false
   command.action();return true
  }
- @Deprecated("Legacy Back bridge") override fun onBackPressed(){if(!backToList())super.onBackPressed()}
  override fun dispatchKeyEvent(event:android.view.KeyEvent):Boolean {if(event.keyCode==android.view.KeyEvent.KEYCODE_BACK&&event.action==android.view.KeyEvent.ACTION_UP&&backToList())return true;return super.dispatchKeyEvent(event)}
 
- override fun onCreate(state:Bundle?){super.onCreate(state);if(android.os.Build.VERSION.SDK_INT>=33)onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT){onBackPressed()};GlobalSettings.server={ChatSetup.show(this)};val chat=ChatApp();apps.add(chat);open(chat)}
+ override fun onCreate(state:Bundle?){super.onCreate(state);if(android.os.Build.VERSION.SDK_INT>=33)onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT){if(!backToList())finish()};GlobalSettings.server={ChatSetup.show(this)};val chat=ChatApp();apps.add(chat);open(chat)}
  override fun onResume(){super.onResume();epoch++;LiveUpdates.active=true;ChatTransport(this).bootstrap({ChatConnection.error=null;liveChanged("all");refreshState()},{error->ChatConnection.error=error;LiveUpdates.ready=false;liveChanged("connection")});handler.post(poll)}
  override fun onPause(){epoch++;LiveUpdates.active=false;LiveUpdates.ready=false;handler.removeCallbacks(poll);liveChanged("activity");super.onPause()}
  override fun onDestroy(){handler.removeCallbacksAndMessages(null);worker.shutdown();super.onDestroy()}
