@@ -5,11 +5,11 @@ import org.json.JSONObject
 
 /** Bounded, read-only event snapshot. A partial window is never represented as complete. */
 data class AgentEventSnapshot(val events:List<JSONObject>,val cursor:Long,val incomplete:Boolean)
-fun readAgentEventSnapshot(io:AgentIo,binding:String,run:JSONObject):AgentEventSnapshot {
- val id=run.getString("id");val native=run.optString("remoteRunId");var cursor=run.optLong("resumeAfter",0).coerceAtLeast(0)
+fun readAgentEventSnapshot(run:JSONObject, readPage:(Long)->JSONObject):AgentEventSnapshot {
+ val native=run.optString("remoteRunId");var cursor=run.optLong("resumeAfter",0).coerceAtLeast(0)
  var incomplete=cursor>0||run.optBoolean("gap");val events=mutableListOf<JSONObject>();var bytes=0;var more=true
  while(more&&events.size<2000&&bytes<2*1024*1024){
-  val page=io.request(binding,"/v1/agents/runs/${agentSegment(id)}/events?after=$cursor&limit=100")
+  val page=readPage(cursor)
   val rows=page.getJSONArray("events");val next=page.getLong("cursor");more=page.optBoolean("hasMore");incomplete=incomplete||page.optBoolean("gap")
   require(next>=cursor&&(!more||next>cursor)){"invalid_event_cursor"}
   var last=cursor

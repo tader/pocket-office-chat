@@ -44,14 +44,14 @@ internal class AgentHome(private val host:EpocHost):LinearLayout(host.activity),
  override fun menuOrder()=AppMenus.order("Chat")
  override fun menuCommands()=navigation+agent.menuCommands().filter{it.id !in navigation.map{n->n.id}}
  fun railCommands()=listOf(navigation.first(),EpocCommand(AgentUi.word(AgentWord.NEW),id="chat.new"){agent.executeCommand("chat.new")},EpocCommand(AgentUi.word(AgentWord.STOP),id="chat.interrupt"){agent.interrupt()},EpocCommand(AgentUi.word(AgentWord.ACTIVITY),id="chat.agent.activity"){agent.executeCommand("chat.agent.activity")})
- fun openKnownSession(target:JSONObject){refreshDirectory();directory.values.firstOrNull{it.id==target.optString("sessionId")&&it.sourceId==target.optString("sourceId")&&it.provider==target.optString("providerId")}?.let(::activate)}
+ fun openKnownSession(target:JSONObject){refreshDirectory();directory.values.firstOrNull{it.id==target.optString("sessionId")&&it.sourceId==target.optString("sourceId")&&it.provider==target.optString("providerId")}?.let{activate(it);agent.reloadSharedDraft()}}
  private fun openSession(row:JSONObject){
   val source=store.sources(io.binding()).firstOrNull{it.id==row.optString("sourceId")&&it.providerId==row.optString("providerId",it.providerId)}?:return
   activate(agentConversation(source,row))
  }
  private fun activate(c:Conversation){
-  current=c;browsing=false;prefs.edit().putString("source",c.sourceId).putString("provider",c.provider).putString("session",c.id).apply()
-  renderLayout();captureUnread();agent.activate(c);agent.focusComposer();refreshDirectory()
+  agent.activate(c);current=c;browsing=false;prefs.edit().putString("source",c.sourceId).putString("provider",c.provider).putString("session",c.id).apply()
+  renderLayout();captureUnread();agent.focusComposer();refreshDirectory()
  }
  private fun captureUnread(){val c=current?:return;val key=agentConversationKey(c);agent.captureUnread(c,identities[key],false,key in identities,io.binding())}
  private fun checkRead(){val c=current?:return;if(browsing||!agent.readingLatest(c.id))return;val displayed=identities[agentConversationKey(c)].orEmpty().intersect(agent.displayedIdentities()).filter{it.startsWith("message:")}.toSet();if(displayed.isNotEmpty())AgentUnreadMonitor.markRead(c,displayed)}

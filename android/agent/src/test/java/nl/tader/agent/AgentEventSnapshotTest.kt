@@ -25,7 +25,10 @@ class AgentEventSnapshotTest {
    }
   }
   val run=JSONObject().put("id","run").put("remoteRunId","native")
-  val result=readAgentEventSnapshot(io,"binding",run);assertEquals(2,result.events.size);assertEquals(2L,result.cursor);assertFalse(result.incomplete);assertTrue(paths.last().contains("after=1&"))
-  broken=true;try{readAgentEventSnapshot(io,"binding",run);fail("accepted a non-advancing cursor")}catch(_:IllegalArgumentException){}
+  val source=AgentSource("source","Agent","profile","connection","backend",true,true,JSONObject().put("transport","hermes-rest-v1"))
+  val provider=HermesProvider()
+  fun snapshot()=readAgentEventSnapshot(run){after->provider.read(io,"binding",source,AgentQuery.Events(run.getString("id"),after))}
+  val result=snapshot();assertEquals(2,result.events.size);assertEquals(2L,result.cursor);assertFalse(result.incomplete);assertTrue(paths.last().contains("after=1&"))
+  broken=true;try{snapshot();fail("accepted a non-advancing cursor")}catch(_:IllegalArgumentException){}
  }
 }

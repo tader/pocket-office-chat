@@ -35,7 +35,7 @@ class AgentRecoveryTest {
  private fun call(name:String){AgentWorkspace::class.java.getDeclaredMethod(name).apply{isAccessible=true}.invoke(view)}
  private fun drain(){repeat(6){(AgentWorkspace::class.java.getDeclaredField("drafts").apply{isAccessible=true}.get(null) as ExecutorService).submit{}.get(5,TimeUnit.SECONDS);(AgentWorkspace::class.java.getDeclaredField("work").apply{isAccessible=true}.get(null) as ExecutorService).submit{}.get(5,TimeUnit.SECONDS);Shadows.shadowOf(Looper.getMainLooper()).idle()}}
  private fun <T> background(block:()->T):T {val task=FutureTask<T>{block()};Thread(task).start();return task.get(5,TimeUnit.SECONDS)}
- private fun workspace():AgentWorkspace {val v=AgentWorkspace(activity,{}, {},io,store);view=v;activity.setContentView(v);v.visibility=View.VISIBLE;val root=View::class.java.getDeclaredMethod("getViewRootImpl").apply{isAccessible=true}.invoke(activity.window.decorView);org.robolectric.shadow.api.Shadow.extract<org.robolectric.shadows.ShadowViewRootImpl>(root).callWindowFocusChanged(true);org.robolectric.util.ReflectionHelpers.setField(org.robolectric.util.ReflectionHelpers.getField<Any>(v,"mAttachInfo"),"mWindowVisibility",View.VISIBLE);AgentWorkspace::class.java.getDeclaredMethod("onWindowVisibilityChanged",Int::class.javaPrimitiveType).apply{isAccessible=true}.invoke(v,View.VISIBLE);drain();v.activate(Conversation("A","Opaque","Bewaren","agent",false,"",sourceId="hermes"));drain();return v}
+ private fun workspace(providers:AgentProviderRegistry=AgentProviderRegistry.DEFAULT):AgentWorkspace {val v=AgentWorkspace(activity,{}, {},io,store,providers=providers);view=v;activity.setContentView(v);v.visibility=View.VISIBLE;val root=View::class.java.getDeclaredMethod("getViewRootImpl").apply{isAccessible=true}.invoke(activity.window.decorView);org.robolectric.shadow.api.Shadow.extract<org.robolectric.shadows.ShadowViewRootImpl>(root).callWindowFocusChanged(true);org.robolectric.util.ReflectionHelpers.setField(org.robolectric.util.ReflectionHelpers.getField<Any>(v,"mAttachInfo"),"mWindowVisibility",View.VISIBLE);AgentWorkspace::class.java.getDeclaredMethod("onWindowVisibilityChanged",Int::class.javaPrimitiveType).apply{isAccessible=true}.invoke(v,View.VISIBLE);drain();v.activate(Conversation("A","Opaque","Bewaren","agent",false,"",sourceId="hermes"));drain();return v}
  @Before fun setup(){activity=Robolectric.buildActivity(EpocActivity::class.java).setup().visible().get();Ui.setLanguage(activity,"en");LiveUpdates.active=true;LiveUpdates.authenticationBlocked=false;store=AgentStore(activity,"agent-test-${UUID.randomUUID()}.sqlite");io=FakeIo();io.source=sourceJson}
  @After fun cleanup(){view?.visibility=View.GONE;PopupRegistry.active().reversed().forEach{it.dismiss()};drain();activity.finish();drain();store.close();LiveUpdates.active=false}
  inner class FakeIo:AgentIo {
@@ -64,6 +64,68 @@ class AgentRecoveryTest {
   }
   override fun stream(binding:String,run:String,after:Long,cancel:AgentCancellation,frame:(AgentFrame)->Unit){}
   override fun stream(binding:String,run:String,after:Long,cancel:AgentCancellation,gapAck:String?,frame:(AgentFrame)->Unit){acknowledgements+=gapAck;streamHook?.let{it(cancel,frame);return};if(resyncAgain)frame(AgentFrame("resync",null,JSONObject().put("gapAck","opaque-token")))}
+ }
+ @Test fun changingProviderDisablesOldSendAndKeepsItsDraft(){
+  val secondJson=JSONObject(sourceJson.toString()).put("transport","fixture-reader")
+  val second=AgentSource.parse(secondJson)!!
+  val queries=CopyOnWriteArrayList<AgentQuery>()
+  val reader=object:AgentProvider {
+   override val id="fixture-reader"
+   override val transport=id
+   override fun capabilities(server:JSONObject,source:AgentSource)=setOf(AgentCapability.SESSIONS,AgentCapability.HISTORY)
+   override fun read(io:AgentIo,binding:String,source:AgentSource,query:AgentQuery,cancel:AgentCancellation):JSONObject {
+    queries+=query
+    return when(query){
+     is AgentQuery.Session->JSONObject().put("id",query.id).put("sourceId",source.id)
+     is AgentQuery.History->JSONObject().put("sessionId",query.session).put("page",JSONObject().put("data",JSONArray()))
+     else->error("Unsupported query")
+    }
+   }
+   override fun action(io:AgentIo,binding:String,source:AgentSource,kind:String,target:String,body:JSONObject):JSONObject=error("Unexpected write")
+   override fun unread(io:AgentIo,binding:String,source:AgentSource,session:String,cancel:AgentCancellation):Set<String>?=error("Unexpected unread request")
+   override fun reconcile(io:AgentIo,binding:String,source:AgentSource,operation:String):JSONObject=error("Unexpected receipt request")
+   override fun stream(io:AgentIo,binding:String,source:AgentSource,run:String,after:Long,cancel:AgentCancellation,gapAck:String?,receive:(AgentFrame)->Unit)=error("Unexpected stream")
+  }
+  val registry=AgentProviderRegistry(listOf(HermesProvider(),reader))
+  io.requestHook={_,path,_,_->if(path=="/v1/chat/sources")JSONObject().put("sources",JSONArray().put(sourceJson).put(secondJson))else null}
+  val v=workspace(registry)
+  val editor=field("input") as EditText
+  assertTrue(editor.isEnabled)
+  editor.setText("Hermes draft")
+  val c=Conversation("A","Opaque","Reader","agent",false,"",sourceId=second.id,provider=second.providerId)
+  v.activate(c.copy(provider="missing"))
+  call("send")
+  assertFalse(editor.isEnabled)
+  assertEquals("",editor.text.toString())
+  drain()
+  assertEquals("Hermes draft",store.draft(scope,"A").first)
+  val hermesReads=io.paths.toList()
+  v.activate(c)
+  drain()
+  assertFalse(editor.isEnabled)
+  assertTrue(queries.any{it is AgentQuery.History})
+  val monitor = AgentUnreadMonitor
+  AgentStore(activity).use { shared ->
+   shared.putSource(io.binding(),second)
+   shared.putSession(second.scope(io.binding()),JSONObject().put("id",c.id))
+  }
+  var unread: Map<String,Set<String>>? = null
+  val listener: (Map<String,Int>,Map<String,Set<String>>)->Unit = {_, identities->unread=identities }
+  try {
+   monitor.observe(listener)
+   monitor.start(activity,registry,io)
+   monitor.scan()
+   val worker=monitor.javaClass.getDeclaredField("worker").apply{isAccessible=true}.get(monitor) as ExecutorService
+   worker.submit{}.get(5,TimeUnit.SECONDS)
+   Shadows.shadowOf(Looper.getMainLooper()).idle()
+   assertNotNull(unread)
+   assertFalse(unread!!.containsKey(agentConversationKey(c)))
+  } finally { monitor.remove(listener);monitor.stop() }
+  v.executeCommand("chat.agent.receipts")
+  call("send")
+  assertTrue(io.paths.drop(hermesReads.size).all{it=="/v1/capabilities"})
+  assertEquals(0,io.postCount)
+  assertEquals("",store.draft(second.scope(io.binding()),"A").first)
  }
  @Test fun lostReplyReconcilesSameUuidAndRetiresComposerAcrossRestart(){workspace();val input=field("input") as EditText;input.setText("X");io.lose=true;call("send");drain();assertEquals(1,io.postCount);val op=store.actions(scope).single().opId;assertTrue(store.unresolved(scope,"run.create","A"));io.lose=false;val result=background{AgentActions(store,io).reconcile(io.binding(),source,op)};AgentWorkspace::class.java.getDeclaredMethod("accepted",AgentAction::class.java).apply{isAccessible=true}.invoke(view,result.action);call("snapshot");drain();assertEquals("",input.text.toString());call("send");drain();assertEquals(1,io.postCount);val reopened=AgentStore(activity,store.databaseName);assertEquals("",reopened.draft(scope,"A").first);assertEquals("r",reopened.run(scope,"r")!!.getString("id"));reopened.close()}
  @Test fun retirementTombstoneRejectsSaveCapturedBeforeAcceptanceEvenIfItNeverReachedDatabase(){val b=body();val a=store.reserve(scope,source.id,"run.create","A","/runs",b,draftTarget="A",draftRevision=10).action;val started=CountDownLatch(1);val release=CountDownLatch(1);val thread=Thread{started.countDown();release.await();store.saveDraft(scope,"A","X",1,10)};thread.start();assertTrue(started.await(2,TimeUnit.SECONDS));store.receipt(scope,a.opId,receipt(b));release.countDown();thread.join(2000);assertFalse(thread.isAlive);val reopen=AgentStore(activity,store.databaseName);assertEquals("",reopen.draft(scope,"A").first);assertEquals(10,reopen.draftRevision(scope,"A"));reopen.close()}
@@ -161,7 +223,7 @@ class AgentRecoveryTest {
     val tagged=button.tag as EpocCommand
     assertSame("$stage: inline and menu use same authority object",tagged,menu.first{it.id==tagged.id})
     assertEquals("$stage: group","Bericht",tagged.group)
-    assertEquals("$stage: menu path",listOf("Hermes"),tagged.menuPath)
+    assertEquals("$stage: menu path",listOf("Agent"),tagged.menuPath)
     assertEquals("$stage: inline enabled ${tagged.id}",enabled[index],button.isEnabled)
     assertEquals("$stage: predicate enabled ${tagged.id}",enabled[index],tagged.enabledNow!!.invoke())
    }

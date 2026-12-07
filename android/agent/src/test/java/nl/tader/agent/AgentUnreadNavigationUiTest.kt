@@ -42,7 +42,7 @@ class AgentUnreadNavigationUiTest {
   fun page(offset:Int,ids:List<String>):JSONObject=JSONObject().put("page",JSONObject().put("pagination",JSONObject().put("offset",offset)).put("data",JSONArray().apply{ids.forEach{put(JSONObject().put("id",it).put("role","assistant").put("content","Synthetic response $it"))}}))
   for(id in listOf("session","other")){store.bindSession("binding",id,source.scope("binding"));store.putSession(source.scope("binding"),JSONObject().put("id",id));store.putHistory(source.scope("binding"),id,page(0,listOf("newer")));store.putHistory(source.scope("binding"),id,page(100,listOf("older")))}
   val io=object:AgentIo {override fun binding()="binding";override fun configured()=false;override fun request(binding:String,path:String,body:JSONObject?,cancel:AgentCancellation):JSONObject{historyRequests+=path;historyStarted?.countDown();historyGate?.await(5,TimeUnit.SECONDS);if(failHistory)throw AgentFailure(code="agent_history_unavailable");return page(100,listOf("older"))};override fun stream(binding:String,run:String,after:Long,cancel:AgentCancellation,frame:(AgentFrame)->Unit){}}
-  workspace=AgentWorkspace(activity,{},io=io,store=store);drain();activity.setContentView(workspace);workspace.visibility=View.VISIBLE
+  workspace=AgentWorkspace(activity,{},io=io,store=store);drain();field("serverCapabilities").set(workspace,JSONObject().put("hermesProtocol",1));activity.setContentView(workspace);workspace.visibility=View.VISIBLE
   conversation=Conversation("session","Session","Synthetic agent","agent",false,"",sourceId="source")
   workspace.captureUnread(conversation,setOf("message:older","message:newer","control:question"),false,true,"dataset-one");workspace.activate(conversation);drain()
  }

@@ -84,11 +84,23 @@ class AgentStore(context:Context,name:String="chat-agents.sqlite"):SQLiteOpenHel
  }
  @Synchronized fun recovered(scope:String,run:String,revision:Long,generation:Long,gapAck:String?=null){writableDatabase.execSQL("UPDATE runs SET recovered_revision=?,gap_ack=? WHERE scope=? AND id=? AND generation=?",arrayOf(revision,gapAck,scope,run,generation))}
  @Synchronized fun eventRows(scope:String,run:String):List<JSONObject>{val out=mutableListOf<JSONObject>();readableDatabase.rawQuery("SELECT raw FROM events WHERE scope=? AND run=? ORDER BY seq",arrayOf(scope,run)).use{while(it.moveToNext())out+=JSONObject(it.getString(0))};return out}
- @Synchronized fun draft(scope:String,target:String):Pair<String,Int> = readableDatabase.rawQuery("SELECT text,cursor FROM drafts WHERE scope=? AND target=?",arrayOf(scope,target)).use{if(it.moveToFirst())it.getString(0) to it.getInt(1)else "" to 0}
- @Synchronized fun draftRevision(scope:String,target:String):Long=readableDatabase.rawQuery("SELECT revision FROM drafts WHERE scope=? AND target=?",arrayOf(scope,target)).use{if(it.moveToFirst())it.getLong(0)else 0}
+ data class SessionDraft(val text:String,val cursor:Int,val revision:Long)
+ @Synchronized fun sessionDraft(scope:String,target:String):SessionDraft = readableDatabase.rawQuery(
+  "SELECT text,cursor,revision FROM drafts WHERE scope=? AND target=?",arrayOf(scope,target)
+ ).use{if(it.moveToFirst())SessionDraft(it.getString(0),it.getInt(1),it.getLong(2))else SessionDraft("",0,0)}
+ @Synchronized fun draft(scope:String,target:String):Pair<String,Int> = sessionDraft(scope,target).let{it.text to it.cursor}
+ @Synchronized fun draftRevision(scope:String,target:String):Long = sessionDraft(scope,target).revision
  @Synchronized fun saveDraft(scope:String,target:String,text:String,cursor:Int,revision:Long=draftRevision(scope,target)+1){
-  val old=draftRevision(scope,target);if(revision<old)return;if(revision==old){writableDatabase.execSQL("UPDATE drafts SET cursor=? WHERE scope=? AND target=? AND revision=? AND text=?",arrayOf(cursor.coerceIn(0,text.length),scope,target,revision,text));return}
-  writableDatabase.execSQL("INSERT OR REPLACE INTO drafts(scope,target,text,cursor,revision) VALUES(?,?,?,?,?)",arrayOf(scope,target,text,cursor.coerceIn(0,text.length),revision))
+  val position=cursor.coerceIn(0,text.length)
+  tx{db->
+   db.execSQL("INSERT OR IGNORE INTO drafts(scope,target,text,cursor,revision) VALUES(?,?,?,?,?)",arrayOf(scope,target,text,position,revision))
+   db.execSQL("UPDATE drafts SET text=?,cursor=?,revision=? WHERE scope=? AND target=? AND revision<?",arrayOf(text,position,revision,scope,target,revision))
+   db.execSQL("UPDATE drafts SET cursor=? WHERE scope=? AND target=? AND revision=? AND text=?",arrayOf(position,scope,target,revision,text))
+  }
+ }
+ /** Retire an admitted draft only if another editor has not saved a newer revision. */
+ @Synchronized fun retireSessionDraft(scope:String,target:String,revision:Long) {
+  writableDatabase.execSQL("UPDATE drafts SET text='',cursor=0 WHERE scope=? AND target=? AND revision=?", arrayOf(scope,target,revision))
  }
  @Synchronized fun bindDraft(scope:String,op:String,target:String,revision:Long){writableDatabase.execSQL("INSERT OR IGNORE INTO action_drafts VALUES(?,?,?,?)",arrayOf(scope,op,target,revision))}
  @Synchronized fun retiredRevision(scope:String,op:String):Long?=readableDatabase.rawQuery("SELECT revision FROM action_drafts WHERE scope=? AND op=?",arrayOf(scope,op)).use{if(it.moveToFirst())it.getLong(0)else null}
