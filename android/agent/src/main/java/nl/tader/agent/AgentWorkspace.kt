@@ -353,15 +353,39 @@ class AgentWorkspace(
     rows.update(nextRows);displayedUnreadIdentities=agentUnreadIdentities(page,runs,System.currentTimeMillis());rows.setActive(visible()&&!authPaused&&source?.let{it.enabled&&it.canSend}==true);if(seekingFirst&&!historyLoading&&unreadTarget.location==UnreadLocation.READY){seekingFirst=false;firstUnread()}else if(seekingFirst&&!historyLoading){seekingFirst=false;list.setSelectionFromTop(first,y)}else if(follow&&offset==0){latestAfterLayout=LatestLayout(g,version);list.setSelection(rows.count-1)}else list.setSelectionFromTop(first,y);restoringPosition=null;latestRun=run;selectedRun=run?.optString("id").orEmpty();runStates=(runs+listOfNotNull(run)).associateBy{it.getString("id")};admissionUncertain=unresolved;claimedControls=claimed;currentControls=pending.filter{supports(if(it.kind=="approval")AgentCapability.APPROVALS else AgentCapability.QUESTIONS)};renderControls();renderStatus();list.post{onReadPositionChanged()};if(run!=null&&visible()&&!authPaused)observe(run)}
   }catch(e:Exception){main.post{if(epoch==g){lastError=AgentFailure(code="agent_local_storage_error");renderStatus()}}}}
  }
- fun refresh(){val s=source?:return;if(!s.enabled||!visible()||!protocol||session.isEmpty()||refreshOwner!=null||historyLoading||authPaused||System.currentTimeMillis()<retryAt||!io.configured())return;val owner=Any();val cancellation=AgentCancellation();refreshCancel=cancellation;refreshOwner=owner;val selected=selectedRun;val offset=historyOffset;val binding=server;val id=session;val g=epoch;val force=refreshNative;refreshNative=false;val explicitlySelected=selectedExplicit;val scope=s.scope(binding);val readHistory=supports(AgentCapability.HISTORY);val readRuns=supportsRuns()
+ fun refresh(){val s=source?:return;if(!s.enabled||!visible()||!protocol||session.isEmpty()||refreshOwner!=null||historyLoading||authPaused||System.currentTimeMillis()<retryAt||!io.configured())return;val owner=Any();val cancellation=AgentCancellation();refreshCancel=cancellation;refreshOwner=owner;val selected=selectedRun;val offset=historyOffset;val binding=server;val id=session;val g=epoch;val force=refreshNative;refreshNative=false;val explicitlySelected=selectedExplicit;val scope=s.scope(binding);val readRuns=supportsRuns()
   work.execute{var failure:AgentFailure?=null;try{
-   val v=provider(s).read(io,binding,s,AgentQuery.Session(id),cancellation);require(v.getString("id")==id);if(v.has("sourceId"))require(v.getString("sourceId")==s.id)
+   val adapter=provider(s)
+   val details=if(supports(AgentCapability.SESSIONS,s)) {
+    adapter.read(io,binding,s,AgentQuery.Session(id),cancellation).also {
+     require(it.getString("id")==id && it.optString("sourceId",s.id)==s.id)
+    }
+   } else null
    if(cancellation.cancelled)return@execute
-   val nativeHistory=if(readHistory)provider(s).read(io,binding,s,AgentQuery.History(id,offset),cancellation) else null;if(cancellation.cancelled)return@execute;store.putSession(scope,v);if(readHistory){store.putHistory(scope,id,v);nativeHistory?.let{store.putHistory(scope,id,it)}}
-   val runs=v.optJSONArray("runs")?:JSONArray();store.putRecentRuns(scope,id,runs)
-   if(!explicitlySelected&&runs.length()>0)main.post{if(epoch==g&&!selectedExplicit)selectedRun=runs.getJSONObject(0).getString("id")}
-   val recent=store.recentRuns(scope,id);val run=if(explicitlySelected&&selected.isNotEmpty())store.run(scope,selected)else runs.optJSONObject(0)?.let{store.run(scope,it.getString("id"))}?:recent.firstOrNull()
-   if(readRuns&&run!=null){val rid=run.getString("id");val fresh=provider(s).read(io,binding,s,AgentQuery.Run(rid,force),cancellation);require(fresh.getString("id")==rid);store.putRun(scope,id,fresh,expectedGeneration=run.optLong("clientGeneration"),allowReset=true);if(readHistory&&fresh.optBoolean("payloadRetired")){store.gap(scope,rid);provider(s).read(io,binding,s,AgentQuery.History(id),cancellation).let{store.putHistory(scope,id,it)}}}
+   val history=if(supports(AgentCapability.HISTORY,s))adapter.read(io,binding,s,AgentQuery.History(id,offset),cancellation) else null
+   if(cancellation.cancelled)return@execute
+   if(details!=null) {
+    store.putSession(scope,details)
+    if(supports(AgentCapability.HISTORY,s))store.putHistory(scope,id,details)
+   }
+   history?.let{store.putHistory(scope,id,it)}
+   val runs=details?.let { it.optJSONArray("runs") ?: JSONArray() }
+   if(runs!=null) {
+    store.putRecentRuns(scope,id,runs)
+    if(!explicitlySelected&&runs.length()>0)main.post{if(epoch==g&&!selectedExplicit)selectedRun=runs.getJSONObject(0).getString("id")}
+   }
+   val run=if(explicitlySelected&&selected.isNotEmpty())store.run(scope,selected)
+    else runs?.optJSONObject(0)?.let{store.run(scope,it.getString("id"))}?:store.recentRuns(scope,id).firstOrNull()
+   if(readRuns&&run!=null) {
+    val rid=run.getString("id")
+    val fresh=adapter.read(io,binding,s,AgentQuery.Run(rid,force),cancellation)
+    require(fresh.getString("id")==rid)
+    store.putRun(scope,id,fresh,expectedGeneration=run.optLong("clientGeneration"),allowReset=true)
+    if(fresh.optBoolean("payloadRetired")&&supports(AgentCapability.HISTORY,s)) {
+     store.gap(scope,rid)
+     adapter.read(io,binding,s,AgentQuery.History(id),cancellation).let{store.putHistory(scope,id,it)}
+    }
+   }
   }catch(e:Exception){failure=e as?AgentFailure?:AgentFailure(code="agent_invalid_session")}
    main.post{if(refreshOwner===owner)refreshOwner=null;if(epoch!=g||cancellation.cancelled)return@post;if(!authPaused||failure?.status in listOf(401,403))lastError=failure;if(failure!=null){authPaused=authPaused||failure!!.status in listOf(401,403);retryAt=System.currentTimeMillis()+maxOf(failure!!.retryMillis,5000)};snapshot()}
   }
@@ -404,8 +428,10 @@ class AgentWorkspace(
     var pause=false
     if(failure.status==409){
      try{
+      if(!supports(AgentCapability.HISTORY,s))throw AgentFailure(code="agent_recovery_failed")
       val fresh=provider(s).read(io,binding,s,AgentQuery.Run(rid),cancellation);require(fresh.getString("id")==rid)
       if(!currentGeneration())return@execute
+      if(!supports(AgentCapability.HISTORY,s))throw AgentFailure(code="agent_recovery_failed")
       val history=provider(s).read(io,binding,s,AgentQuery.History(id),cancellation)
       if(!currentGeneration())return@execute
       val recovered=store.recover(scope,id,fresh,history,generation,failure.code in listOf("cursor_gap","cursor_ahead"))?:return@execute
