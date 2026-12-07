@@ -56,10 +56,10 @@ class AgentUnreadTest {
    }
    override fun stream(binding:String,run:String,after:Long,cancel:AgentCancellation,frame:(AgentFrame)->Unit){}
   }
-  assertEquals(setOf("message:1"),readAgentUnreadIdentities(io,"binding",conversation,source));assertTrue(paths.any{it.endsWith("?refresh=true")})
-  offline=true;try{readAgentUnreadIdentities(io,"binding",conversation,source);fail("offline snapshot accepted")}catch(_:IllegalArgumentException){}
-  offline=false;wrong=true;try{readAgentUnreadIdentities(io,"binding",conversation,source);fail("wrong session accepted")}catch(_:IllegalArgumentException){}
-  wrong=false;runFailure=true;try{readAgentUnreadIdentities(io,"binding",conversation,source);fail("partial control snapshot accepted")}catch(_:IllegalStateException){}
+  assertEquals(setOf("message:1"),HermesProvider().unread(io,"binding",source,conversation.id,AgentCancellation()));assertTrue(paths.any{it.endsWith("?refresh=true")})
+  offline=true;try{HermesProvider().unread(io,"binding",source,conversation.id,AgentCancellation());fail("offline snapshot accepted")}catch(_:IllegalArgumentException){}
+  offline=false;wrong=true;try{HermesProvider().unread(io,"binding",source,conversation.id,AgentCancellation());fail("wrong session accepted")}catch(_:IllegalArgumentException){}
+  wrong=false;runFailure=true;try{HermesProvider().unread(io,"binding",source,conversation.id,AgentCancellation());fail("partial control snapshot accepted")}catch(_:IllegalStateException){}
  }
 
  @Test fun scanFollowsRunPagesBeforeDeterminingAttention(){
@@ -78,8 +78,8 @@ class AgentUnreadTest {
     }
    }
   }
-  readAgentUnreadIdentities(io,"binding",c,source);assertTrue(paths.any{it.contains("/runs?offset=50")});assertTrue(paths.any{it.contains("/runs/older?refresh=true")})
-  failPage=true;try{readAgentUnreadIdentities(io,"binding",c,source);fail("incomplete run list accepted")}catch(_:IllegalStateException){}
+  HermesProvider().unread(io,"binding",source,c.id,AgentCancellation());assertTrue(paths.any{it.contains("/runs?offset=50")});assertTrue(paths.any{it.contains("/runs/older?refresh=true")})
+  failPage=true;try{HermesProvider().unread(io,"binding",source,c.id,AgentCancellation());fail("incomplete run list accepted")}catch(_:IllegalStateException){}
  }
 
  @Test fun missingSourceIsDiscoveredWithoutOpeningChatAndCancellationDoesNotSave(){
@@ -153,7 +153,7 @@ class AgentUnreadTest {
    override fun stream(binding:String,run:String,after:Long,cancel:AgentCancellation,frame:(AgentFrame)->Unit){}
    override fun request(binding:String,path:String,body:org.json.JSONObject?,cancel:AgentCancellation):org.json.JSONObject{paths+=path;cancel.cancel();return org.json.JSONObject().put("sessionId","session").put("page",org.json.JSONObject().put("data",org.json.JSONArray()))}
   }
-  try{readAgentUnreadIdentities(io,"binding",conversation,source,cancel);fail("cancelled scan continued")}catch(e:AgentFailure){assertEquals("agent_cancelled",e.code)}
+  try{HermesProvider().unread(io,"binding",source,conversation.id,cancel);fail("cancelled scan continued")}catch(e:AgentFailure){assertEquals("agent_cancelled",e.code)}
   assertEquals(1,paths.size);assertTrue(paths.single().contains("history?"))
  }
 

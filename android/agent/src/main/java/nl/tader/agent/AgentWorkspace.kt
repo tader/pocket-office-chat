@@ -26,9 +26,10 @@ class AgentWorkspace(
  private val providers:AgentProviderRegistry=AgentProviderRegistry.DEFAULT
 ):LinearLayout(host.activity),FeedbackContextProvider,EpocCommandProvider,EpocStatusProvider{
  private val main=Handler(Looper.getMainLooper())
- private var serverCapabilities=JSONObject()
+ @Volatile private var serverCapabilities=JSONObject()
  private fun provider(s:AgentSource)=providers.require(s)
- private fun supports(capability:AgentCapability)=source?.let{s->providers.find(s)?.capabilities(serverCapabilities,s)?.contains(capability)}==true
+ private fun supports(capability:AgentCapability, selected:AgentSource?=source)=selected?.let{s->providers.find(s)?.capabilities(serverCapabilities,s)?.contains(capability)}==true
+ private fun supportsRuns()=listOf(AgentCapability.EVENTS,AgentCapability.CANCEL,AgentCapability.APPROVALS,AgentCapability.QUESTIONS).any{supports(it)}
  private val actions=AgentActions(store,io,providers)
  @Volatile private var server=io.binding()
  @Volatile private var sources=emptyList<AgentSource>()
@@ -59,7 +60,7 @@ class AgentWorkspace(
  private var keyboardOrigin:Pair<Int,Int>?=null
  private data class LatestLayout(val epoch:Long,val snapshot:Long)
  private var latestAfterLayout:LatestLayout?=null
- private fun unreadScope(conversation:Conversation)=sources.find{it.id==conversation.sourceId&&(conversation.provider.isEmpty()||it.providerId==conversation.provider)}?.scope(io.binding()).orEmpty()+"\u0000"+conversation.id
+ private fun unreadScope(conversation:Conversation)=sources.find{it.id==conversation.sourceId&&it.providerId==conversation.provider.ifEmpty{"hermes"}}?.scope(io.binding()).orEmpty()+"\u0000"+conversation.id
  fun captureUnread(conversation:Conversation,pending:Set<String>?,forced:Boolean,known:Boolean,evidence:String){
   val key=evidence+"\u0000"+unreadScope(conversation)
   val captured=if(known&&pending!=null)unreadVisits[key].orEmpty().filter{it.startsWith("message:")}.toSet()+pending else null
@@ -105,7 +106,7 @@ class AgentWorkspace(
   val value=if(!unreadKnown)UnreadTarget(UnreadLocation.UNKNOWN)else if(historyLoading)UnreadTarget(UnreadLocation.LOADING)else if(historyFailed||lastError!=null&&unreadTarget.location==UnreadLocation.OUTSIDE)UnreadTarget(UnreadLocation.RETRY)else unreadTarget
   unreadNavigation.bind(value,unreadKnown&&!historyLoading&&(historyMore||value.location==UnreadLocation.RETRY))
  }
- private var epoch=0L
+ @Volatile private var epoch=0L
  private var changing=false
  private var draftLoaded=false
  private var editing=0L
@@ -195,20 +196,20 @@ class AgentWorkspace(
   refreshSources()
  }
  private fun dp(n:Int)=(n*resources.displayMetrics.density+.5f).toInt()
- private fun canSend()=source?.let{it.enabled&&it.canSend}==true&&supports(AgentCapability.SEND)&&protocol&&draftLoaded&&session.isNotEmpty()&&!authPaused&&!sendInFlight&&!admissionUncertain
+ private fun canSend()=source?.let{it.enabled&&it.canSend}==true&&supports(AgentCapability.SEND)&&io.binding()==server&&protocol&&draftLoaded&&session.isNotEmpty()&&!authPaused&&!sendInFlight&&!admissionUncertain
  override fun menuCommands():List<EpocCommand>{
   fun command(id:String,key:AgentWord,group:String="Beeld",path:List<String> = emptyList(),enabled:()->Boolean={true},action:()->Unit)=EpocCommand(AgentUi.word(key),id=id,shortcutKey=when(id){"chat.new"->KeyEvent.KEYCODE_N;"chat.choose"->KeyEvent.KEYCODE_K;"chat.older"->KeyEvent.KEYCODE_PAGE_UP;"chat.send"->KeyEvent.KEYCODE_ENTER;else->0},shortcutLabel=when(id){"chat.new"->"Ctrl+N";"chat.choose"->"Ctrl+K";"chat.older"->"Ctrl+PageUp";"chat.send"->"Ctrl+Enter";"chat.interrupt"->"Esc";else->null},group=group,menuPath=path,enabledNow=enabled,action=action)
   return listOf(
    command("chat.choose",AgentWord.SESSIONS,enabled={sources.isNotEmpty()}){source?.let{openSource(it.raw)}?:chooseSources()},
-   command("chat.new",AgentWord.NEW,"Bestand",enabled={protocol&&sources.any{it.enabled&&it.canSend}&&!authPaused}){newSession()},
+   command("chat.new",AgentWord.NEW,"Bestand",enabled={protocol&&sources.any{it.enabled&&it.canSend&&supports(AgentCapability.SEND,it)}&&!authPaused}){newSession()},
    command("chat.sources",AgentWord.SOURCES,"Extra",enabled={io.configured()}){chooseSources()},
    command("chat.refresh",AgentWord.REFRESH,enabled={io.configured()}){refreshManual()},
    command("chat.send",AgentWord.SEND,"Bericht",enabled={canSend()&&input.text.isNotBlank()}){send()},
-   command("chat.older",AgentWord.OLDER,path=listOf("Geschiedenis"),enabled={session.isNotEmpty()&&historyMore&&!historyLoading}){older()},
-   command("chat.agent.newer",AgentWord.NEWER,path=listOf("Geschiedenis"),enabled={historyOffset>0&&!historyLoading}){followLatest=false;loadHistory((historyOffset-100).coerceAtLeast(0))},
-   command("chat.agent.runs",AgentWord.RUNS,path=listOf("Agent"),enabled={session.isNotEmpty()}){runPicker(0)},
+   command("chat.older",AgentWord.OLDER,path=listOf("Geschiedenis"),enabled={supports(AgentCapability.HISTORY)&&session.isNotEmpty()&&historyMore&&!historyLoading}){older()},
+   command("chat.agent.newer",AgentWord.NEWER,path=listOf("Geschiedenis"),enabled={supports(AgentCapability.HISTORY)&&historyOffset>0&&!historyLoading}){followLatest=false;loadHistory((historyOffset-100).coerceAtLeast(0))},
+   command("chat.agent.runs",AgentWord.RUNS,path=listOf("Agent"),enabled={session.isNotEmpty()&&supportsRuns()}){runPicker(0)},
    command("chat.interrupt",AgentWord.STOP,"Bericht",enabled={supports(AgentCapability.CANCEL)&&protocol&&source?.canSend==true&&!authPaused&&selectedRun.isNotEmpty()}){interrupt()},
-   command("chat.agent.receipts",AgentWord.RECEIPTS,path=listOf("Agent"),enabled={source!=null}){receipts()}
+   command("chat.agent.receipts",AgentWord.RECEIPTS,path=listOf("Agent"),enabled={supports(AgentCapability.RECEIPTS)}){receipts()}
   )+currentControls.map{controlCommand(it)}+rows.activityCommand
  }
  /** Esc stops the selected run once focused children (activity rows, editor) leave the key unhandled. */
@@ -220,12 +221,12 @@ class AgentWorkspace(
  fun handles(sourceId:String)=sources.any{it.id==sourceId}
  /** UI captures the latest editor; callers may await the returned storage fence off the UI thread. */
  fun flushDrafts():java.util.concurrent.Future<*> {persistDraft(true);return drafts.submit{}}
- fun suspendWork(){saveReadingPosition();displayedUnreadIdentities=emptySet();rows.setActive(false);rows.dismissDetails();persistDraft(true);stopObservation();cancelReads();epoch++;activationTarget="";session="";draftLoaded=false;draftRevision=0;sendInFlight=false;admissionUncertain=false;currentControls=emptyList()}
+ fun suspendWork(){dialog?.dismiss();creationDialog?.dismiss();creationDialog=null;saveReadingPosition();displayedUnreadIdentities=emptySet();rows.setActive(false);rows.dismissDetails();persistDraft(true);stopObservation();cancelReads();epoch++;activationTarget="";session="";draftLoaded=false;draftRevision=0;sendInFlight=false;admissionUncertain=false;currentControls=emptyList()}
  fun refreshManual(){authPaused=false;observationPaused=false;retryAt=0;refreshNative=true;refreshSources();refresh()}
  fun refreshBinding(){rows.setActive(visible()&&!authPaused);refreshSources();if(visible())refresh()}
  fun refreshSources(){
   val bound=io.binding();if(loadingSources&&server==bound)return;loadingSources=true
-  if(server!=bound){persistDraft(true);stopObservation();cancelReads();creationDialog?.dismiss();creationDialog=null;server=bound;source=null;activationTarget="";draftLoaded=false;draftRevision=0;session="";selectedRun="";epoch++;refreshOwner=null;sendInFlight=false;changing=true;input.setText("");changing=false;authPaused=false;sources=emptyList()}
+  if(server!=bound){serverCapabilities=JSONObject();protocol=false;persistDraft(true);stopObservation();cancelReads();creationDialog?.dismiss();creationDialog=null;server=bound;source=null;activationTarget="";draftLoaded=false;draftRevision=0;session="";selectedRun="";epoch++;refreshOwner=null;sendInFlight=false;changing=true;input.setText("");changing=false;authPaused=false;sources=emptyList()}
   work.execute{
    var failure:AgentFailure?=null
    try{if(io.configured()){val capabilities=io.request(bound,"/v1/capabilities");main.post{if(server==bound){serverCapabilities=capabilities;protocol=true}};val v=io.request(bound,"/v1/chat/sources");store.putSources(bound,v.optJSONArray("sources")?:JSONArray())}}catch(e:Exception){failure=e as?AgentFailure?:AgentFailure(code="agent_invalid_sources")}
@@ -234,22 +235,51 @@ class AgentWorkspace(
   }
  }
  fun activate(conversation:Conversation){
-  val s=sources.find{it.id==conversation.sourceId&&(conversation.provider.isEmpty()||it.providerId==conversation.provider)}?:return
-  if(providers.find(s)==null){lastError=AgentFailure(code="agent_provider_unsupported");renderStatus();return}
+  val s=sources.find{it.id==conversation.sourceId&&it.providerId==conversation.provider.ifEmpty{"hermes"}}
+  if(s==null||providers.find(s)==null){
+   suspendWork()
+   source=null;selectedRun="";latestRun=null;runStates=emptyMap()
+   unreadTarget=UnreadTarget(UnreadLocation.UNKNOWN)
+   changing=true;input.setText("");changing=false
+   rows.setScope("");rows.update(emptyList())
+   lastError=AgentFailure(code=if(s==null)"agent_source_unavailable" else "agent_provider_unsupported")
+   renderControls();renderStatus();return
+  }
   val binding=server;val scope=s.scope(binding);val target="$scope/${conversation.id}"
   if(activationTarget==target){source=s;renderStatus();return}
   saveReadingPosition();persistDraft(true);stopObservation();cancelReads();epoch++;refreshOwner=null;sendInFlight=false
   rows.setScope(target);source=s;activationTarget=target;session="";selectedRun="";selectedExplicit=false;historyOffset=readingPositions[target]?.offset?:0;restoringPosition=readingPositions[target];followLatest=restoringPosition?.follow?:true;historyMore=true;historyLoading=false;historyFailed=false;requestedHistoryOffset=null;failedHistoryOffset=null;userScrolling=false;keyboardOrigin=null;seekingFirst=false;unreadTarget=UnreadTarget(UnreadLocation.UNKNOWN);observationPaused=false;authPaused=false;lastError=null;currentControls=emptyList();claimedControls=emptySet();respondingControls.clear();controlCommands.clear();latestRun=null
   draftLoaded=false;draftRevision=0;changing=true;input.setText("");changing=false;input.isEnabled=false;rows.update(emptyList());val g=epoch
+  val draftFence=drafts.submit{}
   work.execute{
+   draftFence.get()
+   if(epoch!=g)return@execute
    val bound=store.bindSession(binding,conversation.id,scope)
-   val draft=if(bound)store.draft(scope,conversation.id)else "" to 0
-   val revision=if(bound)store.draftRevision(scope,conversation.id)else 0
+   val draft=if(bound)store.sessionDraft(scope,conversation.id)else null
    main.post{
     if(epoch!=g||activationTarget!=target)return@post
-    if(!bound){lastError=AgentFailure(code="agent_session_binding_changed");renderStatus();return@post}
-    session=conversation.id;draftRevision=revision;changing=true;input.setText(draft.first);input.setSelection(draft.second.coerceIn(0,draft.first.length));changing=false;draftLoaded=true
+    if(draft==null){lastError=AgentFailure(code="agent_session_binding_changed");renderStatus();return@post}
+    session=conversation.id;draftRevision=draft.revision;changing=true;input.setText(draft.text);input.setSelection(draft.cursor.coerceIn(0,draft.text.length));changing=false;draftLoaded=true
     renderStatus();snapshot();refresh();input.requestFocus()
+   }
+  }
+ }
+ /** A popup handoff can update the draft of the session already on screen. */
+ fun reloadSharedDraft() {
+  val selected = source ?: return
+  val id = session.ifEmpty { return }
+  val scope = selected.scope(server)
+  val generation = epoch
+  work.execute {
+   val draft = store.sessionDraft(scope,id)
+   main.post {
+    if (epoch!=generation || !draftLoaded || draft.revision<=draftRevision) return@post
+    draftRevision=draft.revision
+    changing=true
+    input.setText(draft.text)
+    input.setSelection(draft.cursor.coerceIn(0,draft.text.length))
+    changing=false
+    renderStatus()
    }
   }
  }
@@ -278,12 +308,13 @@ class AgentWorkspace(
   renderUnreadNavigation()
   Ui.watch(status,"agent-state"){
    val error=lastError
-   val actionable=error!=null&&(error.status in listOf(401,403,409,507)||error.code in listOf("agent_session_binding_changed","agent_local_storage_error","agent_recovery_failed"))
+   val actionable=error!=null&&(error.status in listOf(401,403,409,507)||error.code in listOf("agent_session_binding_changed","agent_local_storage_error","agent_recovery_failed","agent_source_unavailable","agent_provider_unsupported"))
    status.text=when {
     admissionUncertain->AgentUi.word(AgentWord.UNCERTAIN)
     actionable->agentFailureLabel(error!!)
     currentControls.any{it.identity !in claimedControls && it.identity !in respondingControls}->UiStyle.label("Agent needs your attention", "Agent vraagt je aandacht")
     sendInFlight || latestRun?.optString("status") in listOf("queued","started","running")->AgentUi.word(AgentWord.WORKING)
+    draftLoaded&&!supports(AgentCapability.SEND)->AgentUi.word(AgentWord.READ_ONLY)
     else->""
    }
    // Approval actions remain visible below the transcript. In a short IME viewport their
@@ -293,14 +324,14 @@ class AgentWorkspace(
   composer.destination(source?.let{"${it.label} · ${it.profile}"}?:AgentUi.word(AgentWord.NO_SESSION))
   composer.destination.visibility=if(compactConversationTyping)GONE else VISIBLE
   input.maxLines=if(compactConversationTyping)1 else 4
-  input.isEnabled=draftLoaded&&source?.let{it.enabled&&it.canSend}==true
+  input.isEnabled=draftLoaded&&supports(AgentCapability.SEND)&&source?.let{it.enabled&&it.canSend}==true
   rows.setAdmissionPending(sendInFlight&&protocol&&!authPaused&&!admissionUncertain&&currentControls.isEmpty()&&source?.let{it.enabled&&it.canSend}==true);composer.refresh();NativeToolbar.refresh(controls);rows.setActive(visible()&&!authPaused&&source?.let{it.enabled&&it.canSend}==true)
  }
  private fun controlAvailable(control:AgentControl,scope:String):Boolean = supports(if(control.kind=="approval")AgentCapability.APPROVALS else AgentCapability.QUESTIONS)&&protocol&&io.binding()==server&&session.isNotEmpty()&&source?.let{it.scope(server)==scope&&it.enabled&&it.canSend}==true&&!authPaused&&lastError==null&&control.identity !in claimedControls&&control.identity !in respondingControls&&currentControls.any{it.identity==control.identity}&&runStates[control.runId]?.let{AgentControl.current(it,System.currentTimeMillis(),it.optLong("clientFetchedAt")).any{p->p.identity==control.identity}}==true
  private fun controlCommand(control:AgentControl):EpocCommand{
   val locale=Ui.locale().toLanguageTag();if(controlLocale!=locale){controlLocale=locale;controlCommands.clear()}
   val scope=source?.scope(server).orEmpty();val key="$scope/${control.identity}"
-  return controlCommands.getOrPut(key){EpocCommand(AgentUi.word(if(control.kind=="clarify")AgentWord.QUESTION else AgentWord.APPROVAL),id="chat.agent.control.${agentHash(control.identity)}",group="Bericht",menuPath=listOf("Hermes"),enabledNow={controlAvailable(control,scope)}){if(controlAvailable(control,scope))currentControls.firstOrNull{it.identity==control.identity}?.let{prompt(it)}}}
+  return controlCommands.getOrPut(key){EpocCommand(AgentUi.word(if(control.kind=="clarify")AgentWord.QUESTION else AgentWord.APPROVAL),id="chat.agent.control.${agentHash(control.identity)}",group="Bericht",menuPath=listOf("Agent"),enabledNow={controlAvailable(control,scope)}){if(controlAvailable(control,scope))currentControls.firstOrNull{it.identity==control.identity}?.let{prompt(it)}}}
  }
  private fun renderControls(){
   controls.removeAllViews();val scope=source?.scope(server)?:return
@@ -322,21 +353,21 @@ class AgentWorkspace(
     rows.update(nextRows);displayedUnreadIdentities=agentUnreadIdentities(page,runs,System.currentTimeMillis());rows.setActive(visible()&&!authPaused&&source?.let{it.enabled&&it.canSend}==true);if(seekingFirst&&!historyLoading&&unreadTarget.location==UnreadLocation.READY){seekingFirst=false;firstUnread()}else if(seekingFirst&&!historyLoading){seekingFirst=false;list.setSelectionFromTop(first,y)}else if(follow&&offset==0){latestAfterLayout=LatestLayout(g,version);list.setSelection(rows.count-1)}else list.setSelectionFromTop(first,y);restoringPosition=null;latestRun=run;selectedRun=run?.optString("id").orEmpty();runStates=(runs+listOfNotNull(run)).associateBy{it.getString("id")};admissionUncertain=unresolved;claimedControls=claimed;currentControls=pending.filter{supports(if(it.kind=="approval")AgentCapability.APPROVALS else AgentCapability.QUESTIONS)};renderControls();renderStatus();list.post{onReadPositionChanged()};if(run!=null&&visible()&&!authPaused)observe(run)}
   }catch(e:Exception){main.post{if(epoch==g){lastError=AgentFailure(code="agent_local_storage_error");renderStatus()}}}}
  }
- fun refresh(){val s=source?:return;if(!visible()||!protocol||session.isEmpty()||refreshOwner!=null||historyLoading||authPaused||System.currentTimeMillis()<retryAt||!io.configured())return;val owner=Any();val cancellation=AgentCancellation();refreshCancel=cancellation;refreshOwner=owner;val selected=selectedRun;val offset=historyOffset;val binding=server;val id=session;val g=epoch;val force=refreshNative;refreshNative=false;val explicitlySelected=selectedExplicit;val scope=s.scope(binding)
+ fun refresh(){val s=source?:return;if(!s.enabled||!visible()||!protocol||session.isEmpty()||refreshOwner!=null||historyLoading||authPaused||System.currentTimeMillis()<retryAt||!io.configured())return;val owner=Any();val cancellation=AgentCancellation();refreshCancel=cancellation;refreshOwner=owner;val selected=selectedRun;val offset=historyOffset;val binding=server;val id=session;val g=epoch;val force=refreshNative;refreshNative=false;val explicitlySelected=selectedExplicit;val scope=s.scope(binding);val readHistory=supports(AgentCapability.HISTORY);val readRuns=supportsRuns()
   work.execute{var failure:AgentFailure?=null;try{
    val v=provider(s).read(io,binding,s,AgentQuery.Session(id),cancellation);require(v.getString("id")==id);if(v.has("sourceId"))require(v.getString("sourceId")==s.id)
    if(cancellation.cancelled)return@execute
-   val nativeHistory=provider(s).read(io,binding,s,AgentQuery.History(id,offset),cancellation);if(cancellation.cancelled)return@execute;store.putSession(scope,v);store.putHistory(scope,id,v);store.putHistory(scope,id,nativeHistory)
+   val nativeHistory=if(readHistory)provider(s).read(io,binding,s,AgentQuery.History(id,offset),cancellation) else null;if(cancellation.cancelled)return@execute;store.putSession(scope,v);if(readHistory){store.putHistory(scope,id,v);nativeHistory?.let{store.putHistory(scope,id,it)}}
    val runs=v.optJSONArray("runs")?:JSONArray();store.putRecentRuns(scope,id,runs)
    if(!explicitlySelected&&runs.length()>0)main.post{if(epoch==g&&!selectedExplicit)selectedRun=runs.getJSONObject(0).getString("id")}
    val recent=store.recentRuns(scope,id);val run=if(explicitlySelected&&selected.isNotEmpty())store.run(scope,selected)else runs.optJSONObject(0)?.let{store.run(scope,it.getString("id"))}?:recent.firstOrNull()
-   if(run!=null){val rid=run.getString("id");val fresh=provider(s).read(io,binding,s,AgentQuery.Run(rid,force),cancellation);require(fresh.getString("id")==rid);store.putRun(scope,id,fresh,expectedGeneration=run.optLong("clientGeneration"),allowReset=true);if(fresh.optBoolean("payloadRetired")){store.gap(scope,rid);provider(s).read(io,binding,s,AgentQuery.History(id),cancellation).let{store.putHistory(scope,id,it)}}}
+   if(readRuns&&run!=null){val rid=run.getString("id");val fresh=provider(s).read(io,binding,s,AgentQuery.Run(rid,force),cancellation);require(fresh.getString("id")==rid);store.putRun(scope,id,fresh,expectedGeneration=run.optLong("clientGeneration"),allowReset=true);if(readHistory&&fresh.optBoolean("payloadRetired")){store.gap(scope,rid);provider(s).read(io,binding,s,AgentQuery.History(id),cancellation).let{store.putHistory(scope,id,it)}}}
   }catch(e:Exception){failure=e as?AgentFailure?:AgentFailure(code="agent_invalid_session")}
    main.post{if(refreshOwner===owner)refreshOwner=null;if(epoch!=g||cancellation.cancelled)return@post;if(!authPaused||failure?.status in listOf(401,403))lastError=failure;if(failure!=null){authPaused=authPaused||failure!!.status in listOf(401,403);retryAt=System.currentTimeMillis()+maxOf(failure!!.retryMillis,5000)};snapshot()}
   }
  }
  private fun observe(run:JSONObject){
-  if(!supports(AgentCapability.EVENTS)||observationPaused||authPaused||System.currentTimeMillis()<retryAt)return
+  if(source?.enabled!=true||!supports(AgentCapability.EVENTS)||observationPaused||authPaused||System.currentTimeMillis()<retryAt)return
   if(run.optBoolean("payloadRetired")||run.optString("streamState")=="retired")return
   val rid=run.getString("id");val generation=run.optLong("clientGeneration")
   if(observationRun==rid&&observationGeneration==generation&&observation?.cancelled==false)return
@@ -400,6 +431,7 @@ class AgentWorkspace(
   followLatest=false;loadHistory(historyOffset+100)
  }
  private fun loadHistory(offset:Int=historyOffset){
+  if(source?.enabled!=true||!supports(AgentCapability.HISTORY))return
   if(!visible()||session.isEmpty())return
   val s=source?:return;val scope=s.scope(server);val binding=server;val id=session;val g=epoch
   historyCancel?.cancel();val cancellation=AgentCancellation();historyCancel=cancellation
@@ -424,34 +456,34 @@ class AgentWorkspace(
  private fun sourceRow(s:AgentSource,v:JSONObject)=JSONObject(v.toString()).put("sourceId",s.id).put("providerId",s.providerId).put("sourceLabel",s.label).put("connectionId",s.connection).put("kind","agent").put("enabled",s.enabled).put("canSend",s.canSend).put("contract",false)
  fun openSource(value:JSONObject){refreshSources();val s=AgentSource.parse(value)?:return;if(providers.find(s)==null){host.error(UiStyle.label("This agent provider is not supported by this version.","Deze agentprovider wordt niet ondersteund door deze versie."));return};val binding=io.binding();if(server!=binding){persistDraft(true);stopObservation();cancelReads();server=binding;epoch++;session="";source=null};work.execute{store.putSource(binding,s);val cached=store.sources(binding);main.post{if(server==binding){sources=cached;onSourcesChanged();sessionPage(s,0)}}}}
  private fun chooseSources(){refreshSources();if(sources.isEmpty()){host.error(AgentUi.word(AgentWord.UNAVAILABLE));return};EpocDialogBuilder(context).titleUi{AgentUi.word(AgentWord.SOURCES)}.setItems(sources.map{"${it.label} · ${it.profile}"}.toTypedArray()){_,n->openSource(sources[n].raw)}.negativeUi("Annuleren",null).showUi()}
- private fun sessionPage(s:AgentSource,offset:Int){val binding=server;val scope=s.scope(binding)
+ private fun sessionPage(s:AgentSource,offset:Int){if(!supports(AgentCapability.SESSIONS,s))return;val binding=server;val scope=s.scope(binding);val g=epoch
   work.execute{var next:Int?=null;var failure:AgentFailure?=null;var items:List<JSONObject>
    try{if(AgentCapability.PROFILES in provider(s).capabilities(serverCapabilities,s)){val profiles=provider(s).read(io,binding,s,AgentQuery.Profiles).getJSONArray("profiles");require((0 until profiles.length()).any{profiles.getJSONObject(it).optString("id")==s.profile&&profiles.getJSONObject(it).optBoolean("available")})};val page=provider(s).read(io,binding,s,AgentQuery.Sessions(offset));val a=page.getJSONArray("sessions");items=(0 until a.length()).map{a.getJSONObject(it)};items.forEach{store.putSession(scope,it)};if(page.opt("nextOffset")is Number)next=page.getInt("nextOffset")}
    catch(e:Exception){failure=e as?AgentFailure?:AgentFailure(code="agent_profile_unavailable");items=store.sessions(scope).drop(offset).take(50)}
-   val rows=items;main.post{if(server!=binding||sources.none{it.scope(server)==scope})return@post;val builder=EpocDialogBuilder(context).titleUi{"${s.label} · ${s.profile}"+(if(failure!=null)" · "+AgentUi.word(AgentWord.OFFLINE)else "")}.itemsUi({(rows.map{it.optString("title",it.getString("id"))}+if(offset>0)listOf(AgentUi.word(AgentWord.PREVIOUS))else emptyList()).toTypedArray()}){_,n->if(n==rows.size)sessionPage(s,(offset-50).coerceAtLeast(0))else onOpenSession(sourceRow(s,rows[n]))}.negativeUi("Annuleren",null).neutralUi({AgentUi.word(AgentWord.NEW)}){_,_->newSession(s)};next?.let{n->builder.positiveUi({AgentUi.word(AgentWord.NEXT)}){_,_->sessionPage(s,n)}};if(offset>0)builder.messageUi{AgentUi.word(AgentWord.PREVIOUS)+": ${offset-50}"};builder.showUi()}
+   val rows=items;main.post{if(epoch!=g||server!=binding||sources.none{it.scope(server)==scope})return@post;val builder=EpocDialogBuilder(context).titleUi{"${s.label} · ${s.profile}"+(if(failure!=null)" · "+AgentUi.word(AgentWord.OFFLINE)else "")}.itemsUi({(rows.map{it.optString("title",it.getString("id"))}+if(offset>0)listOf(AgentUi.word(AgentWord.PREVIOUS))else emptyList()).toTypedArray()}){_,n->if(n==rows.size)sessionPage(s,(offset-50).coerceAtLeast(0))else onOpenSession(sourceRow(s,rows[n]))}.negativeUi("Annuleren",null);if(s.canSend&&supports(AgentCapability.SEND,s))builder.neutralUi({AgentUi.word(AgentWord.NEW)}){_,_->newSession(s)};next?.let{n->builder.positiveUi({AgentUi.word(AgentWord.NEXT)}){_,_->sessionPage(s,n)}};if(offset>0)builder.messageUi{AgentUi.word(AgentWord.PREVIOUS)+": ${offset-50}"};builder.showUi()}
   }
  }
- private fun canCreate(binding:String,scope:String)=server==binding&&io.binding()==binding&&protocol&&!authPaused&&sources.any{it.scope(binding)==scope&&it.enabled&&it.canSend}
- private fun newSession(selected:AgentSource?=source){val s=selected?:run{chooseSources();return};if(!protocol||AgentCapability.SEND !in provider(s).capabilities(serverCapabilities,s)||!s.enabled||!s.canSend){host.error(AgentUi.word(AgentWord.READ_ONLY));return};val binding=server;val scope=s.scope(binding);val field=EditText(context).apply{UiStyle.bindText(this)};val opened=EpocDialogBuilder(context).titleUi{AgentUi.word(AgentWord.NEW)}.setView(field).positiveUi("Maken"){_,_->
-   if(!canCreate(binding,scope))return@positiveUi
-   val title=field.text.toString();work.execute{try{require(canCreate(binding,scope)){"agent_binding_changed"};require(!store.unresolved(scope,"session.create","")){"agent_uncertain_session"};val body=JSONObject().put("opId",UUID.randomUUID().toString());if(title.isNotBlank())body.put("title",title);val result=actions.dispatch(binding,s,"session.create","",body);val projected=result.action.receipt?.optString("sessionId")?.let{store.session(scope,it)};main.post{if(server==binding&&sources.any{it.scope(server)==scope}){lastError=result.failure;if(result.action.status=="accepted"){projected?.let{onOpenSession(sourceRow(s,it))}}else receipts(s);snapshot()}}}catch(e:Exception){main.post{host.error(e.message?:AgentUi.word(AgentWord.ERROR))}}}
+ private fun canCreate(binding:String,scope:String)=server==binding&&io.binding()==binding&&protocol&&!authPaused&&sources.any{it.scope(binding)==scope&&it.enabled&&it.canSend&&supports(AgentCapability.SEND,it)}
+ private fun newSession(selected:AgentSource?=source){val s=selected?:run{chooseSources();return};if(!protocol||AgentCapability.SEND !in provider(s).capabilities(serverCapabilities,s)||!s.enabled||!s.canSend){host.error(AgentUi.word(AgentWord.READ_ONLY));return};val binding=server;val scope=s.scope(binding);val g=epoch;val field=EditText(context).apply{UiStyle.bindText(this)};val opened=EpocDialogBuilder(context).titleUi{AgentUi.word(AgentWord.NEW)}.setView(field).positiveUi("Maken"){_,_->
+   if(epoch!=g||!canCreate(binding,scope))return@positiveUi
+   val title=field.text.toString();work.execute{try{require(epoch==g&&canCreate(binding,scope)){"agent_binding_changed"};require(!store.unresolved(scope,"session.create","")){"agent_uncertain_session"};val body=JSONObject().put("opId",UUID.randomUUID().toString());if(title.isNotBlank())body.put("title",title);val result=actions.dispatch(binding,s,"session.create","",body);val projected=result.action.receipt?.optString("sessionId")?.let{store.session(scope,it)};main.post{if(epoch==g&&server==binding&&sources.any{it.scope(server)==scope}){lastError=result.failure;if(result.action.status=="accepted"){projected?.let{onOpenSession(sourceRow(s,it))}}else receipts(s);snapshot()}}}catch(e:Exception){main.post{host.error(e.message?:AgentUi.word(AgentWord.ERROR))}}}
   }.negativeUi("Annuleren",null).createUi();Ui.watch(field,"agent-title-hint"){field.hint=AgentUi.word(AgentWord.TITLE)};creationDialog=opened;opened.showUi()
  }
- private fun send(){val s=source?:return;val id=session;if(id.isEmpty()||input.text.isBlank()||!sendButton.isEnabled)return;val revision=draftRevision;val text=input.text.toString();if(text.toByteArray(Charsets.UTF_8).size>65536){host.error(AgentUi.word(AgentWord.ERROR));return};persistDraft(true);sendInFlight=true;renderStatus();val binding=server;val scope=s.scope(binding);val g=epoch
-  work.execute{try{require(!store.unresolved(scope,"run.create",id)){"agent_uncertain_admission"};val result=actions.dispatch(binding,s,"run.create",id,JSONObject().put("opId",UUID.randomUUID().toString()).put("input",text),draftTarget=id,draftRevision=revision);main.post{if(epoch==g){sendInFlight=false;accepted(result.action)};if(epoch==g){lastError=result.failure;if(result.action.status=="accepted"){stopObservation();selectedRun=result.action.receipt?.optString("runId").orEmpty();};snapshot();refresh()}}}catch(e:Exception){main.post{if(epoch==g){sendInFlight=false;host.error(e.message?:AgentUi.word(AgentWord.ERROR));snapshot()}}}}
+ private fun send(){val s=source?:return;val id=session;if(!canSend()||input.text.isBlank())return;val revision=draftRevision;val text=input.text.toString();if(text.toByteArray(Charsets.UTF_8).size>65536){host.error(AgentUi.word(AgentWord.ERROR));return};persistDraft(true);sendInFlight=true;renderStatus();val binding=server;val scope=s.scope(binding);val g=epoch
+  work.execute{try{if(epoch!=g||io.binding()!=binding)return@execute;require(!store.unresolved(scope,"run.create",id)){"agent_uncertain_admission"};if(epoch!=g)return@execute;val result=actions.dispatch(binding,s,"run.create",id,JSONObject().put("opId",UUID.randomUUID().toString()).put("input",text),draftTarget=id,draftRevision=revision);main.post{if(epoch==g){sendInFlight=false;accepted(result.action)};if(epoch==g){lastError=result.failure;if(result.action.status=="accepted"){stopObservation();selectedRun=result.action.receipt?.optString("runId").orEmpty();};snapshot();refresh()}}}catch(e:Exception){main.post{if(epoch==g){sendInFlight=false;host.error(e.message?:AgentUi.word(AgentWord.ERROR));snapshot()}}}}
  }
- fun interrupt(){if(!protocol||!supports(AgentCapability.CANCEL)||!visible())return;val s=source?:return;val run=selectedRun;if(run.isEmpty())return;val binding=server;work.execute{try{val result=actions.dispatch(binding,s,"stop",run,JSONObject().put("opId",UUID.randomUUID().toString()).put("kind","stop"));main.post{lastError=result.failure;refresh()}}catch(e:Exception){main.post{host.error(e.message?:AgentUi.word(AgentWord.ERROR))}}}}
+ fun interrupt(){if(!protocol||!supports(AgentCapability.CANCEL)||!visible()||authPaused)return;val s=source?:return;val run=selectedRun;if(run.isEmpty()||!s.canSend||!s.enabled)return;val binding=server;val g=epoch;work.execute{try{if(epoch!=g||io.binding()!=binding)return@execute;val result=actions.dispatch(binding,s,"stop",run,JSONObject().put("opId",UUID.randomUUID().toString()).put("kind","stop"));main.post{if(epoch==g){lastError=result.failure;refresh()}}}catch(e:Exception){main.post{host.error(e.message?:AgentUi.word(AgentWord.ERROR))}}}}
  private fun prompt(control:AgentControl){val s=source?:return;val binding=server;val scope=s.scope(binding);val g=epoch;val target="question:${control.identity}";work.execute{val draft=store.draft(scope,target);var revision=maxOf(store.draftRevision(scope,target),System.currentTimeMillis()*1000);main.post{if(epoch!=g||!visible())return@post
-  dialog=AgentUi.prompt(context,control,draft,{controlCommand(control).enabledNow?.invoke()==true},{text,cursor->val rev=++revision;drafts.execute{store.saveDraft(scope,target,text,cursor,rev)}},{p,answer,choice->respondingControls+=p.identity;NativeToolbar.refresh(controls);val rev=revision;work.execute{try{val result=actions.answer(binding,s,p,answer,choice,rev);main.post{if(epoch!=g)return@post;respondingControls-=p.identity;lastError=result.failure;currentControls=currentControls.filterNot{it.identity==p.identity};renderControls();refresh()}}catch(e:Exception){main.post{respondingControls-=p.identity;host.error(e.message?:AgentUi.word(AgentWord.ERROR));refresh()}}}})
+  dialog=AgentUi.prompt(context,control,draft,{controlCommand(control).enabledNow?.invoke()==true},{text,cursor->val rev=++revision;drafts.execute{store.saveDraft(scope,target,text,cursor,rev)}},{p,answer,choice->respondingControls+=p.identity;NativeToolbar.refresh(controls);val rev=revision;work.execute{try{if(epoch!=g||io.binding()!=binding)return@execute;val result=actions.answer(binding,s,p,answer,choice,rev);main.post{if(epoch!=g)return@post;respondingControls-=p.identity;lastError=result.failure;currentControls=currentControls.filterNot{it.identity==p.identity};renderControls();refresh()}}catch(e:Exception){main.post{respondingControls-=p.identity;host.error(e.message?:AgentUi.word(AgentWord.ERROR));refresh()}}}})
  }}}
- private fun runPicker(offset:Int){val s=source?:return;val scope=s.scope(server);val binding=server;val id=session;val g=epoch
+ private fun runPicker(offset:Int){if(!supportsRuns())return;val s=source?:return;val scope=s.scope(server);val binding=server;val id=session;val g=epoch
   work.execute{var next:Int?=null;val runs=try{val page=provider(s).read(io,binding,s,AgentQuery.Runs(id,offset));require(page.getString("sessionId")==id);val a=page.getJSONArray("runs");require(a.length()<=50);val items=(0 until a.length()).map{a.getJSONObject(it)};items.asReversed().forEach{store.putRun(scope,id,it)};next=(page.opt("nextOffset") as? Number)?.toInt();items}catch(_:Exception){store.runs(scope,id,offset,51.coerceAtMost(100)).also{if(it.size>50)next=offset+50}.take(50)}
    main.post{if(epoch!=g)return@post;fun labels():Array<String>{val labels=runs.map{AgentUi.state(it.optString("status"))+" · "+it.getString("id")}.toMutableList();if(offset>0)labels+=AgentUi.word(AgentWord.PREVIOUS);if(next!=null)labels+=AgentUi.word(AgentWord.NEXT);return labels.toTypedArray()}
     EpocDialogBuilder(context).titleUi{AgentUi.word(AgentWord.RUNS)}.itemsUi({labels()}){_,n->if(n<runs.size){stopObservation();selectedRun=runs[n].getString("id");selectedExplicit=true;snapshot();refresh()}else if(offset>0&&n==runs.size)runPicker((offset-50).coerceAtLeast(0))else next?.let{runPicker(it)}}.negativeUi("Sluiten",null).showUi()
    }
   }
  }
- private fun receipts(s:AgentSource?=source,offset:Int=0){s?:return;val scope=s.scope(server);val binding=server;work.execute{val items=store.actions(scope,offset=offset,limit=51);main.post{if(server!=binding||sources.none{it.scope(server)==scope})return@post
+ private fun receipts(s:AgentSource?=source,offset:Int=0){s?:return;if(!supports(AgentCapability.RECEIPTS,s))return;val scope=s.scope(server);val binding=server;val g=epoch;work.execute{val items=store.actions(scope,offset=offset,limit=51);main.post{if(epoch!=g||server!=binding||sources.none{it.scope(server)==scope})return@post
   val page=items.take(50);fun labels():Array<String>{val labels=page.map{"${AgentUi.state(it.kind)} · ${AgentUi.state(it.status)} · ${it.opId}"}.toMutableList();if(offset>0)labels+=AgentUi.word(AgentWord.PREVIOUS);if(items.size>50)labels+=AgentUi.word(AgentWord.NEXT);return labels.toTypedArray()}
-  EpocDialogBuilder(context).titleUi{AgentUi.word(AgentWord.RECEIPTS)}.itemsUi({labels()}){_,n->if(n>=page.size){if(offset>0&&n==page.size)receipts(s,(offset-50).coerceAtLeast(0))else receipts(s,offset+50)}else{val a=page[n];work.execute{val result=actions.reconcile(binding,s,a.opId);val projected=result.action.receipt?.optString("sessionId")?.let{store.session(scope,it)};main.post{if(server!=binding||sources.none{it.scope(server)==scope})return@post;lastError=result.failure;accepted(result.action);if(result.action.status=="accepted"&&a.kind=="session.create")projected?.let{onOpenSession(sourceRow(s,it))};AgentUi.detail(context,result.action.receipt?.toString(2)?:result.action.body.toString(2));snapshot();refresh()}}}}.negativeUi("Sluiten",null).showUi()}}}
+  EpocDialogBuilder(context).titleUi{AgentUi.word(AgentWord.RECEIPTS)}.itemsUi({labels()}){_,n->if(n>=page.size){if(offset>0&&n==page.size)receipts(s,(offset-50).coerceAtLeast(0))else receipts(s,offset+50)}else{val a=page[n];work.execute{if(epoch!=g||io.binding()!=binding)return@execute;val result=actions.reconcile(binding,s,a.opId);val projected=result.action.receipt?.optString("sessionId")?.let{store.session(scope,it)};main.post{if(epoch!=g||server!=binding||sources.none{it.scope(server)==scope})return@post;lastError=result.failure;accepted(result.action);if(result.action.status=="accepted"&&a.kind=="session.create")projected?.let{onOpenSession(sourceRow(s,it))};AgentUi.detail(context,result.action.receipt?.toString(2)?:result.action.body.toString(2));snapshot();refresh()}}}}.negativeUi("Sluiten",null).showUi()}}}
 }
