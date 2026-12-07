@@ -69,6 +69,8 @@ class AgentRecoveryTest {
   val secondJson=JSONObject(sourceJson.toString()).put("transport","fixture-reader")
   val second=AgentSource.parse(secondJson)!!
   val queries=CopyOnWriteArrayList<AgentQuery>()
+  val unsupported=java.util.concurrent.atomic.AtomicInteger()
+  fun unsupportedCall():Nothing { unsupported.incrementAndGet();error("Unsupported adapter call") }
   val reader=object:AgentProvider {
    override val id="fixture-reader"
    override val transport=id
@@ -78,13 +80,13 @@ class AgentRecoveryTest {
     return when(query){
      is AgentQuery.Session->JSONObject().put("id",query.id).put("sourceId",source.id)
      is AgentQuery.History->JSONObject().put("sessionId",query.session).put("page",JSONObject().put("data",JSONArray()))
-     else->error("Unsupported query")
+     else->unsupportedCall()
     }
    }
-   override fun action(io:AgentIo,binding:String,source:AgentSource,kind:String,target:String,body:JSONObject):JSONObject=error("Unexpected write")
-   override fun unread(io:AgentIo,binding:String,source:AgentSource,session:String,cancel:AgentCancellation):Set<String>?=error("Unexpected unread request")
-   override fun reconcile(io:AgentIo,binding:String,source:AgentSource,operation:String):JSONObject=error("Unexpected receipt request")
-   override fun stream(io:AgentIo,binding:String,source:AgentSource,run:String,after:Long,cancel:AgentCancellation,gapAck:String?,receive:(AgentFrame)->Unit)=error("Unexpected stream")
+   override fun action(io:AgentIo,binding:String,source:AgentSource,kind:String,target:String,body:JSONObject):JSONObject=unsupportedCall()
+   override fun unread(io:AgentIo,binding:String,source:AgentSource,sessionId:String,cancel:AgentCancellation):Set<String>?=unsupportedCall()
+   override fun reconcile(io:AgentIo,binding:String,source:AgentSource,operation:String):JSONObject=unsupportedCall()
+   override fun stream(io:AgentIo,binding:String,source:AgentSource,run:String,after:Long,cancel:AgentCancellation,gapAck:String?,receive:(AgentFrame)->Unit)=unsupportedCall()
   }
   val registry=AgentProviderRegistry(listOf(HermesProvider(),reader))
   io.requestHook={_,path,_,_->if(path=="/v1/chat/sources")JSONObject().put("sources",JSONArray().put(sourceJson).put(secondJson))else null}
@@ -125,7 +127,22 @@ class AgentRecoveryTest {
   call("send")
   assertTrue(io.paths.drop(hermesReads.size).all{it=="/v1/capabilities"})
   assertEquals(0,io.postCount)
+  assertEquals(0,unsupported.get())
   assertEquals("",store.draft(second.scope(io.binding()),"A").first)
+ }
+ @Test fun handoffLoadsNewerDraftForTheSessionAlreadyOpen() {
+  val v=workspace()
+  val editor=field("input") as EditText
+  AgentStore(activity,store.databaseName).use { other ->
+   other.saveDraft(scope,"A","Popup draft",4,10)
+   other.retireSessionDraft(scope,"A",9)
+  }
+  v.reloadSharedDraft()
+  drain()
+  assertEquals("Popup draft",editor.text.toString())
+  assertEquals(4,editor.selectionStart)
+  store.retireSessionDraft(scope,"A",10)
+  assertEquals("",store.sessionDraft(scope,"A").text)
  }
  @Test fun lostReplyReconcilesSameUuidAndRetiresComposerAcrossRestart(){workspace();val input=field("input") as EditText;input.setText("X");io.lose=true;call("send");drain();assertEquals(1,io.postCount);val op=store.actions(scope).single().opId;assertTrue(store.unresolved(scope,"run.create","A"));io.lose=false;val result=background{AgentActions(store,io).reconcile(io.binding(),source,op)};AgentWorkspace::class.java.getDeclaredMethod("accepted",AgentAction::class.java).apply{isAccessible=true}.invoke(view,result.action);call("snapshot");drain();assertEquals("",input.text.toString());call("send");drain();assertEquals(1,io.postCount);val reopened=AgentStore(activity,store.databaseName);assertEquals("",reopened.draft(scope,"A").first);assertEquals("r",reopened.run(scope,"r")!!.getString("id"));reopened.close()}
  @Test fun retirementTombstoneRejectsSaveCapturedBeforeAcceptanceEvenIfItNeverReachedDatabase(){val b=body();val a=store.reserve(scope,source.id,"run.create","A","/runs",b,draftTarget="A",draftRevision=10).action;val started=CountDownLatch(1);val release=CountDownLatch(1);val thread=Thread{started.countDown();release.await();store.saveDraft(scope,"A","X",1,10)};thread.start();assertTrue(started.await(2,TimeUnit.SECONDS));store.receipt(scope,a.opId,receipt(b));release.countDown();thread.join(2000);assertFalse(thread.isAlive);val reopen=AgentStore(activity,store.databaseName);assertEquals("",reopen.draft(scope,"A").first);assertEquals(10,reopen.draftRevision(scope,"A"));reopen.close()}
