@@ -129,6 +129,13 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
   return changed
  }
  private val unreadNavigation by lazy{UnreadNavigationView(context,{firstUnread()},{jumpLatest()})}
+ private var renderedUnreadTarget=UnreadTarget(UnreadLocation.UNKNOWN)
+ private val transcriptGeometry by lazy{TranscriptGeometry(scroll)}
+ private fun updateUnreadViewport(){
+  if(renderedConversation!=scope()||unreadNavigation.visibility==GONE)return
+  val first=renderedUnreadTarget.takeIf{it.location==UnreadLocation.READY}?.id?.let{messageViews.message(renderedConversation,it)}
+  unreadNavigation.viewport(transcriptGeometry.topVisible(first),renderedQuery.isEmpty()&&scroll.atBottom()&&transcriptGeometry.bottomReached(scroll.getChildAt(0)))
+ }
  fun firstUnread(){
   hideNavigationKeyboard()
   if(agentMode()){agents!!.firstUnread();return}
@@ -228,7 +235,7 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
  private var renderedQuery=""
  private companion object{val storage=java.util.concurrent.Executors.newSingleThreadExecutor();val unreadWorker=java.util.concurrent.Executors.newSingleThreadExecutor()}
  private val scroll=ChatTranscript(context).apply{addView(transcript)}
- private val header=NativeToolbar.row(context,emptyList(),available={true}).apply{minimumHeight=dp(48)}
+ private val header=NativeToolbar.row(context,emptyList(),available={true})
  private val sidebarSearch=EditText(context).apply{imeOptions=android.view.inputmethod.EditorInfo.IME_ACTION_DONE or android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI;tag="chat.sidebar.search";UiStyle.bindText(this);setSingleLine(true);textSize=13f;minimumHeight=dp(48);hintUi("Zoek gesprekken");descriptionUi("Zoek gesprekken")}
  private val sidebarFilters=ConversationFilterBar(context){sidebarMode=it;updateSidebar()}
  private val sidebarList=ListView(context).apply{tag="chat.sidebar.list";divider=null;dividerHeight=0;choiceMode=ListView.CHOICE_MODE_SINGLE}
@@ -311,7 +318,7 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
   orientation=VERTICAL;setBackgroundColor(EpocTheme().paper)
   val tabs=JSONArray(prefs.getString("tabs","[]"));for(i in 0 until tabs.length())if(store.conversation(tabs.optString(i))!=null)open+=tabs.getString(i)
   active=prefs.getString("active","")?:"";if(active !in open)active=open.firstOrNull()?:"";tableOpen=active.isEmpty();restoreThread()
-  addView(header,LayoutParams(-1,dp(48)))
+  addView(header,LayoutParams(-1,dp(36)))
   sidebarList.adapter=sidebarAdapter
   sidebarList.onItemClickListener=AdapterView.OnItemClickListener{_,_,position,_->sidebarElements.getOrNull(position)?.first?.let{activate(it.id)}}
   sidebarList.onItemSelectedListener=object:AdapterView.OnItemSelectedListener{override fun onNothingSelected(parent:AdapterView<*>?){};override fun onItemSelected(parent:AdapterView<*>?,view:View?,position:Int,id:Long){sidebarElements.getOrNull(position)?.first?.let{sidebarSelection.select(it.id)};sidebarAdapter.notifyDataSetChanged()}}
@@ -325,8 +332,7 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
    handler.post{if(isAttachedToWindow)updateNavigationChrome()}
    val width=(right-left).coerceAtLeast(0);val wide=width>=dp(600);if(width>0&&wide!=wideNavigation){wideNavigation=wide;handler.post{if(isAttachedToWindow)render()}}; val desired=minOf(dp(prefs.getInt("sideWidth",230)), (width*.36f).toInt()).coerceAtLeast(0)
    if(width>0 && sideScroll.layoutParams.width!=desired){sideScroll.layoutParams=sideScroll.layoutParams.apply{this.width=desired}}
-  };area.addView(sideDivider,LayoutParams(dp(1).coerceAtLeast(1),-1));centre.addView(ContentZoom(context,"Chat",scroll),LayoutParams(-1,0,1f))
-  centre.addView(unreadNavigation,LayoutParams(-1,-2))
+  };area.addView(sideDivider,LayoutParams(dp(1).coerceAtLeast(1),-1));centre.addView(ConversationViewport(context,ContentZoom(context,"Chat",scroll),unreadNavigation,::updateUnreadViewport),LayoutParams(-1,0,1f))
   centre.addView(warning)
   input.apply{imeOptions=imeOptions or android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI;hintUi("Bericht…");descriptionUi("Chat invoer");filters=arrayOf(InputFilter.LengthFilter(16000));setOnKeyListener{_,code,event->if(code==KeyEvent.KEYCODE_ENTER&&!event.isShiftPressed){if(event.action==KeyEvent.ACTION_DOWN)send();true}else false};addTextChangedListener(object:TextWatcher{override fun beforeTextChanged(s:CharSequence?,st:Int,c:Int,a:Int){};override fun onTextChanged(s:CharSequence?,st:Int,b:Int,c:Int){if(!changing){composer.refresh();handler.removeCallbacks(saveDraft);handler.postDelayed(saveDraft,200)}};override fun afterTextChanged(s:Editable?){} })}
   centre.addView(composer,LayoutParams(-1,-2).apply{setMargins(dp(6),dp(2),dp(6),dp(6))})
@@ -416,10 +422,10 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
    val previousScroll=tabsScroll?.scrollX?:0;val previousWidth=tabsScroll?.width?:0;val activeChanged=lastHeaderActive!=active;lastHeaderActive=active
    headerState=nextHeader;header.removeAllViews();activeTabViews.clear();val reveal=++tabRevealGeneration
    Ui.watch(header,"tabs-description"){header.contentDescription=Ui.format("Chat tabs %1\$s",Ui.text(when(position){"left"->"Links";"hidden"->"Tabs verborgen";else->"Tabs boven"}))}
-   header.addView(textButton(""){if(tableOpen&&active.isNotEmpty()){tableOpen=false;render();focusComposer()}else choose()}.apply{tag="chat.navigation.back";minHeight=dp(48);textUi{if(tableOpen&&active.isNotEmpty())UiStyle.label("Back","Terug")else UiStyle.label("Chats","Gesprekken")};contentDescription=if(tableOpen&&active.isNotEmpty())UiStyle.label("Return to conversation, Esc","Terug naar gesprek, Esc")else UiStyle.label("Find conversations, Ctrl+K","Gesprekken zoeken, Ctrl+K")},LayoutParams(dp(96),-1))
+   header.addView(ConversationNavigationButton(context,tableOpen&&active.isNotEmpty()){if(tableOpen&&active.isNotEmpty()){tableOpen=false;render();focusComposer()}else choose()},LayoutParams(dp(36),-1))
    if(position=="top"){
     val row=LinearLayout(context)
-    open.forEach{id->store.conversation(id)?.let{c->val cmd=menuCommands().first{it.id=="chat.tab.$id"}.copy(label=unreadDescription(label(c),unread(c)));val tab=NativeToolbar.selector(context,cmd){listLabel(c)}.apply{setSingleLine(true);ellipsize=android.text.TextUtils.TruncateAt.END;minimumHeight=dp(48);tag="chat.open.tab.$id"};activeTabViews[id]=tab;row.addView(tab,LayoutParams(dp(185),-1))}}
+    open.forEach{id->store.conversation(id)?.let{c->val cmd=menuCommands().first{it.id=="chat.tab.$id"}.copy(label=unreadDescription(label(c),unread(c)));val tab=NativeToolbar.selector(context,cmd){listLabel(c)}.apply{setSingleLine(true);ellipsize=android.text.TextUtils.TruncateAt.END;tag="chat.open.tab.$id"};activeTabViews[id]=tab;row.addView(tab,LayoutParams(dp(185),-1))}}
     val tabs=HorizontalScrollView(context).apply{isHorizontalScrollBarEnabled=true;addView(row)};tabsScroll=tabs;header.addView(tabs,LayoutParams(0,-1,1f))
     var initial=true;var measuredWidth=previousWidth
     fun revealActive(){if(reveal!=tabRevealGeneration||tabs.width<=0)return;val resized=tabs.width!=measuredWidth
@@ -445,14 +451,16 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
   val c=current();if(c?.kind=="agent")agentView()
   val agent=agentMode();for(i in 0 until centre.childCount){val child=centre.getChildAt(i);child.visibility=if((child===agents)==agent)VISIBLE else GONE};if(agent&&c!=null){agents!!.captureUnread(c,agentIdentities[c.id],store.isForcedUnread(c.id),checkpoint()!=null,boundaryKey());agents!!.activate(c);checkAgentRead()}
   agents?.compactTyping(compactConversationTyping)
-  unreadNavigation.visibility=if(!agent&&c!=null&&!tableOpen&&!compactConversationTyping)VISIBLE else GONE
-  if(!agent&&c!=null)unreadNavigation.bind(unreadTarget(),transport.configured()&&(boundaryKey() in historyFailures||!cursors.containsKey(scope())||cursors[scope()]!=null)&&!UnreadDatabaseBinding.isBlocked(context))
+  unreadNavigation.visibility=if(!agent&&c!=null&&!tableOpen)VISIBLE else GONE
+  if(!agent&&c!=null){renderedUnreadTarget=unreadTarget();unreadNavigation.bind(renderedUnreadTarget,transport.configured()&&(boundaryKey() in historyFailures||!cursors.containsKey(scope())||cursors[scope()]!=null)&&!UnreadDatabaseBinding.isBlocked(context))}
   destination.textUi{c?.let{Ui.format("Aan: %1\$s",label(it))+(if(thread.isEmpty())""else Ui.format(" · Thread %1\$s",thread))}?:Ui.text("Kies een gesprek via Ctrl+K")};input.isEnabled=c!=null&&(c.kind!="agent"||agents?.inventoryReady==true)
+  destination.visibility=if(compactConversationTyping)GONE else VISIBLE
+  input.maxLines=if(compactConversationTyping)1 else 4
   warning.textUi{historyErrors[scope()]?.let{Ui.errorText(it)}?:if(lastError.contains("401")||lastError.contains("403")||lastError.contains("migratie vereist"))Ui.errorText(lastError)else ""};warning.visibility=if(!agent&&warning.text.isNotEmpty())VISIBLE else GONE
   if(!agent){
   val messages=if(c!=null){val rows=store.messages(active,thread,limits[scope()]?:100);val pending=localMessages[scope()].orEmpty();if(pending.isEmpty())rows else rows+pending.filter{p->rows.none{it.optString("id")==p.optString("id")}}}else null
   val restore=forceFollow||scope()!=renderedConversation||messages!==renderedMessages||query!=renderedQuery
-  if(c!=null){val content=messageViews.content(scope(),messages!!,query,c.conversationKind in directKinds,unreadTarget().takeIf{it.location==UnreadLocation.READY}?.id);if(content!==transcript){scroll.removeView(transcript);transcript=content;scroll.addView(transcript)}}
+  if(c!=null){val content=messageViews.content(scope(),messages!!,query,c.conversationKind in directKinds,renderedUnreadTarget.takeIf{it.location==UnreadLocation.READY}?.id);if(content!==transcript){scroll.removeView(transcript);transcript=content;scroll.addView(transcript)}}
   else{scroll.removeView(transcript);transcript=LinearLayout(context).apply{orientation=VERTICAL};scroll.addView(transcript);transcript.addView(textButtonUi(if(transport.configured())"Open een gesprek via Nieuw, of kies een gesprek met Ctrl+K. Gesprekken van alle bronnen verschijnen hier." else "Verbind met je eigen server via Extra → Server instellen. Gesprekken van alle bronnen verschijnen hier."){if(transport.configured())newConversation()else configure()})}
   renderedConversation=scope();renderedMessages=messages;renderedQuery=query;if(restore)scroll.restore(oldScroll,follow)
   }

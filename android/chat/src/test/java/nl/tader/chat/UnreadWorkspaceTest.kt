@@ -46,6 +46,20 @@ class UnreadWorkspaceTest {
   invoke("firstUnread");assertFalse((get("scroll") as ChatTranscript).followsLatest())
   invoke("markUnread");assertEquals(UnreadLocation.FORCED,(invoke("unreadTarget") as UnreadTarget).location);assertTrue(all(workspace).none{it.tag=="chat.unread.divider"})
  }
+ @Test fun humanCaretGeometrySurvivesAppendAndScopeSwitchWithoutReadingOrChangingDraft(){
+  workspace.javaClass.getDeclaredField("suppressRead").apply{isAccessible=true}.set(workspace,"chat")
+  val scroll=get("scroll") as ChatTranscript;val input=get("input") as EditText
+  fun layout(){val root=activity.window.decorView;repeat(2){root.measure(View.MeasureSpec.makeMeasureSpec(1200,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(800,View.MeasureSpec.EXACTLY));root.layout(0,0,1200,800);drain();root.viewTreeObserver.dispatchOnPreDraw()}}
+  fun caret(id:String)=all(workspace).first{it.tag==id}
+  layout();assertEquals(View.INVISIBLE,caret("chat.latest").visibility);assertEquals(View.INVISIBLE,caret("chat.firstUnread").visibility)
+  input.setText("Synthetic retained draft");input.setSelection(6);scroll.jumpLatest();layout()
+  fun append(id:String,time:Long){(get("store") as ChatStore).receive("chat",JSONArray().put(JSONObject().put("id",id).put("text","Long synthetic incoming message.\n".repeat(100)).put("created",time)));render();layout()}
+  append("long-last",40);assertEquals(View.INVISIBLE,caret("chat.latest").visibility);assertEquals("target=${get("renderedUnreadTarget")} y=${scroll.scrollY} height=${scroll.height} content=${scroll.getChildAt(0).height} follow=${scroll.followsLatest()}",View.VISIBLE,caret("chat.firstUnread").visibility)
+  scroll.restore(0,false);layout();val y=scroll.scrollY;val checkpoint=store.readCheckpoint("chat")
+  append("another",50);assertEquals(y,scroll.scrollY);assertFalse(scroll.followsLatest());assertEquals(View.VISIBLE,caret("chat.latest").visibility);assertEquals(checkpoint,store.readCheckpoint("chat"))
+  val activate=workspace.javaClass.getDeclaredMethod("activate",String::class.java).apply{isAccessible=true};activate.invoke(workspace,"other");drain();layout();assertEquals(View.INVISIBLE,caret("chat.latest").visibility);assertEquals(View.INVISIBLE,caret("chat.firstUnread").visibility)
+  activate.invoke(workspace,"chat");drain();layout();assertEquals(View.VISIBLE,caret("chat.latest").visibility);assertEquals("Synthetic retained draft",input.text.toString());assertEquals(6,input.selectionStart);assertEquals(y,scroll.scrollY)
+ }
  @Test fun navigatorHighlightDoesNotAcknowledgeAndDraftCursorAndFollowSurviveSwitch(){
   val input=get("input") as EditText;assertTrue(input.imeOptions and android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI!=0);input.setText("Retain this draft");input.setSelection(4);val scroll=get("scroll") as ChatTranscript;scroll.getChildAt(0).minimumHeight=5000;scroll.restore(100,false)
   workspace.javaClass.getDeclaredMethod("choose",JSONObject::class.java).apply{isAccessible=true}.invoke(workspace,null);drain();val table=all(workspace).filterIsInstance<ConversationTable>().single();val search=all(table).filterIsInstance<EditText>().first();search.setText("Other");drain()

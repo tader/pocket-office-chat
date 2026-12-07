@@ -28,6 +28,8 @@ internal class ChatTranscript(context:Context):ScrollView(context){
  private fun end()=((getChildAt(0)?.height?:0)-height+paddingTop+paddingBottom).coerceAtLeast(0)
  fun position()=pending?.y?:scrollY
  fun followsLatest()=pending?.follow?:following
+ /** Actual settled bottom, deliberately independent of the 24dp follow-intent tolerance. */
+ fun atBottom()=pending==null&&prepend==null&&anchor==null&&scrollY>=end()
  fun restore(y:Int,follow:Boolean){pending=Position(y,follow);requestLayout()}
  override fun onScrollChanged(l:Int,t:Int,oldl:Int,oldt:Int){
   super.onScrollChanged(l,t,oldl,oldt)
