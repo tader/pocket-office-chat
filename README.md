@@ -18,6 +18,12 @@ cd pocket-office-chat/android
 
 Requires JDK 17, Android SDK 36 and the checked-in Gradle wrapper. Set `ANDROID_HOME` or an untracked `android/local.properties`. Native builds also require Rust with `aarch64-linux-android` and `x86_64-linux-android` targets, NDK 28.2.13676358 and CMake 3.22.1.
 
+### Conversation navigation
+
+The unread caret hides when the top edge of the authoritative first unread message is inside the usable transcript viewport. A visible unread divider or a visible fragment of a long message does not substitute for that edge. Unknown positions, older-page loading and retry retain their recovery control when meaningful. Manual unread flags, agent attention without an unread response, and confirmed no-unread states have no message boundary, so they do not show an unread caret; their existing status, menu actions and shortcuts remain available.
+
+The latest caret hides only at the actual content bottom on the latest page. A partially visible final row still needs it, and older agent pages retain it even when their rows fit. Each hidden caret leaves touch, focus and accessibility navigation, while its transparent layout slot remains reserved to avoid reflow or scroll changes. Ctrl+U and Ctrl+End remain registered. Very short keyboard viewports retain the existing space-saving fallback.
+
 This repository contains an Android library module hosted by the launcher; it does not produce a standalone app APK. Its module boundary and package names are preserved.
 
 Run module tests with `cd android && ./gradlew :chat:testDebugUnitTest`.

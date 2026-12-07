@@ -22,6 +22,9 @@ internal class UnreadNavigationView(context:Context,first:()->Unit,latest:()->Un
  private val latestButton=UnreadCaret(context,true).apply{tag="chat.latest";setOnClickListener{latest()}}
  private var target=UnreadTarget(UnreadLocation.UNKNOWN)
  private var canLoad=true
+ private var firstTopVisible=false
+ private var atLatest=false
+ var focusFallback:(()->Unit)?=null
  init {
   orientation=VERTICAL
   addView(firstButton,LayoutParams(dp(48),dp(48)));addView(latestButton,LayoutParams(dp(48),dp(48)))
@@ -29,7 +32,23 @@ internal class UnreadNavigationView(context:Context,first:()->Unit,latest:()->Un
   UiStyle.watch(this,"unread-navigation-theme"){firstButton.invalidate();latestButton.invalidate()}
  }
  private fun dp(n:Int)=(n*resources.displayMetrics.density+.5f).toInt()
- fun bind(value:UnreadTarget,load:Boolean=true){target=value;canLoad=load;copy()}
+ fun bind(value:UnreadTarget,load:Boolean=true){if(target!=value)firstTopVisible=false;target=value;canLoad=load;copy();updateVisibility();invalidate()}
+ fun viewport(firstTopVisible:Boolean,atLatest:Boolean){this.firstTopVisible=firstTopVisible;this.atLatest=atLatest;updateVisibility()}
+ private fun updateVisibility(){
+  val up=when(target.location){
+   UnreadLocation.READY->!firstTopVisible
+   UnreadLocation.UNKNOWN,UnreadLocation.OUTSIDE,UnreadLocation.RETRY->canLoad
+   UnreadLocation.LOADING->true
+   // Forced unread and agent attention do not identify a message boundary.
+   UnreadLocation.NONE,UnreadLocation.FORCED,UnreadLocation.ATTENTION->false
+  }
+  val focused=firstButton.hasFocus()&&!up||latestButton.hasFocus()&&atLatest
+  if(up)firstButton.visibility=VISIBLE
+  if(!atLatest)latestButton.visibility=VISIBLE
+  if(focused){val next=when{up&&firstButton.isEnabled->firstButton;!atLatest&&latestButton.isEnabled->latestButton;else->null};if(next==null||!next.requestFocus())focusFallback?.invoke()}
+  // INVISIBLE retains the slots: hiding a caret must not reflow the transcript or move scroll.
+  firstButton.visibility=if(up)VISIBLE else INVISIBLE;latestButton.visibility=if(atLatest)INVISIBLE else VISIBLE
+ }
  private fun copy(){
   val action=when(target.location){UnreadLocation.RETRY->unreadWords("Retry unread","Ongelezen opnieuw");UnreadLocation.OUTSIDE->if(canLoad)unreadWords("Load first unread","Eerste ongelezen laden")else unreadWords("First unread","Eerste ongelezen");else->unreadWords("First unread","Eerste ongelezen")}
   val state=when(target.location){
@@ -73,9 +92,12 @@ private class UnreadCaret(context:Context,private val down:Boolean):Button(conte
 /** Controls are outside zoom and scroll; only transcript space is reserved, never composer/approvals.
  * In a short keyboard viewport the pair turns sideways. Below 96dp the transcript takes priority;
  * menu actions and Ctrl+U/Ctrl+End remain available instead of clipping the targets or messages. */
-internal class ConversationViewport(context:Context,private val content:View,private val navigation:UnreadNavigationView):android.widget.FrameLayout(context){
+internal class ConversationViewport(context:Context,private val content:View,private val navigation:UnreadNavigationView,private val updateNavigation:()->Unit={}):android.widget.FrameLayout(context){
  private fun dp(n:Int)=(n*resources.displayMetrics.density+.5f).toInt()
- init{tag="chat.conversation.viewport";addView(content,LayoutParams(-1,-1));addView(navigation,LayoutParams(dp(48),dp(96),Gravity.RIGHT or Gravity.BOTTOM))}
+ private val beforeDraw=android.view.ViewTreeObserver.OnPreDrawListener{if(isShown)updateNavigation();true}
+ init{tag="chat.conversation.viewport";descendantFocusability=FOCUS_BEFORE_DESCENDANTS;navigation.focusFallback={isFocusable=true;requestFocus()};setOnFocusChangeListener{_,focused->if(!focused)isFocusable=false};addView(content,LayoutParams(-1,-1));addView(navigation,LayoutParams(dp(48),dp(96),Gravity.RIGHT or Gravity.BOTTOM))}
+ override fun onAttachedToWindow(){super.onAttachedToWindow();viewTreeObserver.addOnPreDrawListener(beforeDraw)}
+ override fun onDetachedFromWindow(){if(viewTreeObserver.isAlive)viewTreeObserver.removeOnPreDrawListener(beforeDraw);super.onDetachedFromWindow()}
  override fun onMeasure(w:Int,h:Int){
   val viewportHeight=MeasureSpec.getSize(h);val short=viewportHeight<dp(144);val tiny=viewportHeight<dp(96)
   val available=navigation.visibility!=GONE;val visible=available&&!tiny

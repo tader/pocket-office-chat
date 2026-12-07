@@ -84,8 +84,16 @@ class AgentWorkspace(
   }
  }
  private fun hideNavigationKeyboard(){(context.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)?.hideSoftInputFromWindow(windowToken,0)}
- fun jumpLatest(){hideNavigationKeyboard();latestAfterLayout=null;userScrolling=false;keyboardOrigin=null;seekingFirst=false;followLatest=true;restoringPosition=null;loadHistory(0)}
+ fun jumpLatest(){hideNavigationKeyboard();latestAfterLayout=null;userScrolling=false;keyboardOrigin=null;seekingFirst=false;followLatest=true;restoringPosition=null;if(historyOffset==0){latestAfterLayout=LatestLayout(epoch,snapshotVersion);list.requestLayout()};loadHistory(0)}
  private val unreadNavigation by lazy{UnreadNavigationView(context,{firstUnread()},{jumpLatest()})}
+ private val transcriptGeometry by lazy{TranscriptGeometry(list)}
+ private fun updateUnreadViewport(){
+  val key=unreadTarget.takeIf{it.location==UnreadLocation.READY&&unreadDestinationOffset==historyOffset}?.id?.let{"history:$it"}
+  val first=(0 until list.childCount).firstOrNull{n->val index=list.firstVisiblePosition+n;index in 0 until rows.count&&rows.getItem(index).key==key}?.let{list.getChildAt(it)}
+  val finalRow=list.getChildAt(list.childCount-1)
+  val bottom=historyOffset==0&&latestAfterLayout==null&&(rows.count==0||list.lastVisiblePosition==rows.count-1&&!list.canScrollVertically(1))&&transcriptGeometry.bottomReached(finalRow)
+  unreadNavigation.viewport(transcriptGeometry.topVisible(first),bottom)
+ }
  private var compactConversationTyping=false
  fun compactTyping(value:Boolean){if(compactConversationTyping==value)return;compactConversationTyping=value;renderStatus()}
  private fun renderUnreadNavigation(){
@@ -138,8 +146,11 @@ class AgentWorkspace(
    val target=latestAfterLayout?:return
    post{
     if(latestAfterLayout!==target)return@post
+    if(epoch!=target.epoch||snapshotVersion!=target.snapshot||!followLatest||historyOffset!=0||historyLoading){latestAfterLayout=null;return@post}
+    val last=getChildAt(childCount-1)?.takeIf{lastVisiblePosition==count-1}
+    if(last==null&&count>0){setSelection(count-1);return@post}
     latestAfterLayout=null
-    if(epoch==target.epoch&&snapshotVersion==target.snapshot&&followLatest&&historyOffset==0&&!historyLoading)setSelection(count-1)
+    if(last!=null)setSelectionFromTop(count-1,height-paddingBottom-paddingTop-last.height)
    }
   }
   override fun dispatchKeyEvent(event:KeyEvent):Boolean {
@@ -154,7 +165,7 @@ class AgentWorkspace(
    override fun onScroll(view:AbsListView?,first:Int,visible:Int,total:Int){
     rows.viewport()
     val movedByKey=keyboardOrigin?.let{it!=(first to (view?.getChildAt(0)?.top?:0))}==true
-    if((userScrolling||movedByKey)&&restoringPosition==null&&(view?.childCount?:0)>0)followLatest=historyOffset==0&&total>0&&first+visible>=total
+    if((userScrolling||movedByKey)&&restoringPosition==null&&(view?.childCount?:0)>0)followLatest=historyOffset==0&&total>0&&first+visible>=total&&view!!.getChildAt(view.childCount-1).bottom<=view.height-view.paddingBottom
     if(total>0&&first+visible>=total)post{onReadPositionChanged()}
    }
   });setBackgroundColor(EpocTheme().paper)
@@ -171,7 +182,7 @@ class AgentWorkspace(
  init{
   orientation=VERTICAL;visibility=GONE
   status.textSize=12f;status.setPadding(dp(10),dp(5),dp(10),dp(5));status.visibility=GONE;addView(status)
-  addView(ConversationViewport(context,ContentZoom(context,"Chat",list),unreadNavigation),LayoutParams(-1,0,1f));addView(controls)
+  addView(ConversationViewport(context,ContentZoom(context,"Chat",list),unreadNavigation,::updateUnreadViewport),LayoutParams(-1,0,1f));addView(controls)
   input.apply{imeOptions=imeOptions or android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI;Ui.watch(this,"agent-hint"){hint=AgentUi.word(AgentWord.INPUT);contentDescription=hint};setOnKeyListener{_,key,e->if(key==KeyEvent.KEYCODE_ENTER&&!e.isShiftPressed){if(e.action==KeyEvent.ACTION_DOWN&&e.repeatCount==0)send();true}else false};addTextChangedListener(object:TextWatcher{override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){};override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){if(!changing){editing++;nextDraftRevision();renderStatus();main.removeCallbacks(saveDraft);main.postDelayed(saveDraft,200)}};override fun afterTextChanged(s:Editable?){} })}
   addView(composer,LayoutParams(-1,-2).apply{setMargins(dp(6),dp(2),dp(6),dp(6))})
   Ui.watch(this,"agent-localization"){renderStatus();renderControls()}

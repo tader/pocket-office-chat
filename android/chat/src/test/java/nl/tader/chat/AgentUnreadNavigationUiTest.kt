@@ -27,6 +27,13 @@ class AgentUnreadNavigationUiTest {
  private fun drain(){repeat(5){for(name in listOf("work","drafts"))(AgentWorkspace::class.java.getDeclaredField(name).apply{isAccessible=true}.get(null) as ExecutorService).submit{}.get(5,TimeUnit.SECONDS);Shadows.shadowOf(Looper.getMainLooper()).idle()}}
  private fun field(name:String)=AgentWorkspace::class.java.getDeclaredField(name).apply{isAccessible=true}
  private fun snapshot(){AgentWorkspace::class.java.getDeclaredMethod("snapshot").apply{isAccessible=true}.invoke(workspace);drain()}
+ private fun layoutCarets(width:Int=1200,height:Int=800){val root=activity.window.decorView;repeat(3){root.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(height,View.MeasureSpec.EXACTLY));root.layout(0,0,width,height);drain();root.viewTreeObserver.dispatchOnPreDraw()}}
+ private fun caret(tag:String):View{fun find(v:View):View?{if(v.tag==tag)return v;if(v is ViewGroup)for(n in 0 until v.childCount)find(v.getChildAt(n))?.let{return it};return null};return find(workspace)!!}
+ private fun longHistory(){
+  val messages=JSONArray();for(n in 1..10)messages.put(JSONObject().put("id","row-$n").put("role","assistant").put("content",if(n in listOf(2,10))"Synthetic long message with selectable content.\n".repeat(100)else "Synthetic response $n"))
+  store.putHistory(source.scope("binding"),"session",JSONObject().put("page",JSONObject().put("pagination",JSONObject().put("offset",0)).put("data",messages)))
+  workspace.captureUnread(conversation,setOf("message:row-2"),false,true,"long-messages");snapshot();layoutCarets()
+ }
  @Before fun setup(){
   LiveUpdates.active=false;LiveUpdates.ready=false;activity=Robolectric.buildActivity(EpocActivity::class.java).setup().visible().get();Ui.setLanguage(activity,"en")
   store=AgentStore(activity,"unread-agent.sqlite");source=AgentSource.parse(JSONObject().put("id","source").put("kind","agent").put("transport","hermes-rest-v1").put("label","Synthetic agent").put("connectionId","core").put("backendId","one").put("profile","fixture").put("enabled",true).put("canSend",true))!!
@@ -47,6 +54,32 @@ class AgentUnreadNavigationUiTest {
   val rows=field("rows").get(workspace) as AgentRows;assertEquals("unread-divider",rows.getItem(0).key);assertEquals("history:older",rows.getItem(1).key)
   workspace.firstUnread();assertFalse(field("followLatest").getBoolean(workspace))
   workspace.captureUnread(conversation,setOf("control:question"),true,true,"dataset-one");snapshot();assertEquals(UnreadLocation.FORCED,(field("unreadTarget").get(workspace) as UnreadTarget).location)
+ }
+ @Test fun agentLongUnreadTopAndLongLastBottomUseActualNativeRowEdges(){
+  longHistory();val list=field("list").get(workspace) as ListView;val rows=field("rows").get(workspace) as AgentRows
+  // The selection shadow leaves oversized rows at their top; exercise actual pixel scrolling too.
+  repeat(10){list.scrollListBy(5000)};layoutCarets()
+  assertEquals("first=${list.firstVisiblePosition} top=${list.getChildAt(0)?.top} last=${list.lastVisiblePosition} bottom=${list.getChildAt(list.childCount-1)?.bottom} height=${list.height} pending=${field("latestAfterLayout").get(workspace)}",View.INVISIBLE,caret("chat.latest").visibility);assertEquals(View.VISIBLE,caret("chat.firstUnread").visibility)
+  val index=(0 until rows.count).first{rows.getItem(it).key=="history:row-2"}
+  list.setSelectionFromTop(index,0);layoutCarets();assertEquals(View.INVISIBLE,caret("chat.firstUnread").visibility)
+  list.scrollListBy(200);layoutCarets();assertEquals("first=${list.firstVisiblePosition} top=${list.getChildAt(0)?.top} unreadIndex=$index count=${rows.count}",View.VISIBLE,caret("chat.firstUnread").visibility);assertEquals(View.VISIBLE,caret("chat.latest").visibility)
+  list.setSelectionFromTop(rows.count-1,0);layoutCarets();assertEquals(View.VISIBLE,caret("chat.latest").visibility)
+  workspace.jumpLatest();layoutCarets();assertTrue(field("followLatest").getBoolean(workspace));repeat(10){list.scrollListBy(5000)};layoutCarets();assertEquals(View.INVISIBLE,caret("chat.latest").visibility)
+ }
+ @Test fun oldAgentPageKeepsLatestEvenIfAllRowsFitAndScopeSwitchCannotLendVisibility(){
+  field("historyOffset").setInt(workspace,100);snapshot();layoutCarets();assertEquals(View.VISIBLE,caret("chat.latest").visibility)
+  workspace.captureUnread(conversation,setOf("message:older"),false,true,"older-fit");snapshot();layoutCarets();assertEquals(View.INVISIBLE,caret("chat.firstUnread").visibility)
+  val other=conversation.copy(id="other");workspace.captureUnread(other,emptySet(),false,true,"other-scope");workspace.activate(other);drain();layoutCarets()
+  assertEquals(View.INVISIBLE,caret("chat.firstUnread").visibility);assertEquals(View.INVISIBLE,caret("chat.latest").visibility)
+  val input=field("input").get(workspace) as EditText;input.setText("Synthetic draft");input.setSelection(4);layoutCarets(800,500);assertEquals(4,input.selectionStart);assertEquals("Synthetic draft",input.text.toString())
+ }
+ @Test fun incomingAgentAppendWhileReadingAnOversizedMessageKeepsPositionDraftAndLatestAction(){
+  longHistory();val list=field("list").get(workspace) as ListView;val rows=field("rows").get(workspace) as AgentRows
+  val index=(0 until rows.count).first{rows.getItem(it).key=="history:row-2"};field("followLatest").setBoolean(workspace,false);list.setSelectionFromTop(index,-100);layoutCarets()
+  val first=list.firstVisiblePosition;val top=list.getChildAt(0).top;val input=field("input").get(workspace) as EditText;input.setText("Synthetic agent retained draft");input.setSelection(8)
+  val messages=JSONArray(store.history(source.scope("binding"),"session"));messages.put(JSONObject().put("id","incoming").put("role","assistant").put("content","Synthetic appended response"))
+  store.putHistory(source.scope("binding"),"session",JSONObject().put("page",JSONObject().put("pagination",JSONObject().put("offset",0)).put("data",messages)));snapshot();layoutCarets()
+  assertEquals(first,list.firstVisiblePosition);assertEquals(top,list.getChildAt(0).top);assertFalse(field("followLatest").getBoolean(workspace));assertEquals(View.VISIBLE,caret("chat.latest").visibility);assertEquals(8,input.selectionStart);assertEquals("Synthetic agent retained draft",input.text.toString())
  }
  @Test fun sessionSwitchRestoresHistoryFollowDraftAndCursorWithoutLendingTheBoundary(){
   val input=field("input").get(workspace) as EditText;assertTrue(input.imeOptions and android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI!=0);input.setText("Keep agent draft");input.setSelection(4);field("historyOffset").setInt(workspace,100);field("followLatest").setBoolean(workspace,false);snapshot();workspace.suspendWork();drain()
