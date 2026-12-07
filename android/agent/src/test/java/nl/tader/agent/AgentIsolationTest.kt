@@ -32,4 +32,16 @@ class AgentIsolationTest {
   commands.getValue("chat.choose").action();Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();all(home).filterIsInstance<EditText>().first{it.tag=="chat.table.search"}.setText("Fixture")
   assertEquals(before,activity.getSharedPreferences("agent-unread",0).all);activity.finish()
  }
+ @Test @Config(qualifiers="w960dp-h480dp-land-mdpi") fun wideSessionKeepsNavigatorBeforeTranscript(){
+  val activity=Robolectric.buildActivity(EpocActivity::class.java).setup().visible().get();LiveUpdates.active=false
+  val binding=AgentTransport(activity).binding();val source=AgentSource.parse(JSONObject().put("id","wide").put("kind","agent").put("transport","hermes-rest-v1").put("profile","p").put("connectionId","c").put("backendId","b").put("enabled",true).put("canSend",true))!!
+  AgentStore(activity).use{it.putSource(binding,source);it.putSession(source.scope(binding),JSONObject().put("id","session").put("title","Wide fixture"))}
+  activity.getSharedPreferences("agent-ui",0).edit().putString("source",source.id).putString("provider",source.providerId).putString("session","session").commit()
+  activity.open(AgentApp());val home=all(activity.window.decorView).filterIsInstance<AgentHome>().single()
+  val width=(960*activity.resources.displayMetrics.density).toInt();val height=(480*activity.resources.displayMetrics.density).toInt()
+  repeat(2){activity.window.decorView.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(height,View.MeasureSpec.EXACTLY));activity.window.decorView.layout(0,0,width,height);Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()}
+  val table=all(home).filterIsInstance<nl.tader.chat.ConversationTable>().single();val body=table.parent as ViewGroup
+  assertSame(table,body.getChildAt(0));assertTrue((0 until body.childCount).any{body.getChildAt(it) is AgentWorkspace});activity.finish()
+ }
+
 }

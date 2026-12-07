@@ -47,7 +47,7 @@ object AgentUnreadMonitor {
      try{
       val ids=readAgentUnreadIdentities(transport,binding,c,source,cancellation)
       if(!active||epoch!=generation||transport.binding()!=binding)break
-      checkpoint.observe(scope,c.id,ids);observed[agentConversationKey(c)]=checkpoint.pending(scope,c.id);results[agentConversationKey(c)]=checkpoint.badge(scope,c.id)
+      checkpoint.observe(scope,c.id,ids);observed[agentConversationKey(c)]=checkpoint.pending(scope,c.id);results[agentConversationKey(c)]=if(ids.any{it.startsWith("control:")})-2 else checkpoint.badge(scope,c.id)
      }catch(_:Exception){}
     }
    }}finally{main.post{busy=false;if(scanCancellation===cancellation)scanCancellation=null;if(active&&epoch==generation&&binding==AgentTransport(ctx).binding()){failedReads.removeAll(observed.keys);badges=badges+results;identities=identities+observed;listeners.toList().forEach{it(badges,identities)}}}}

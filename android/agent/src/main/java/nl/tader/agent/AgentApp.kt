@@ -54,9 +54,9 @@ internal class AgentHome(private val host:EpocHost):LinearLayout(host.activity),
   renderLayout();captureUnread();agent.activate(c);agent.focusComposer();refreshDirectory()
  }
  private fun captureUnread(){val c=current?:return;val key=agentConversationKey(c);agent.captureUnread(c,identities[key],false,key in identities,io.binding())}
- private fun checkRead(){val c=current?:return;if(browsing||!agent.readingLatest(c.id))return;val displayed=identities[agentConversationKey(c)].orEmpty().intersect(agent.displayedIdentities());if(displayed.isNotEmpty())AgentUnreadMonitor.markRead(c,displayed)}
+ private fun checkRead(){val c=current?:return;if(browsing||!agent.readingLatest(c.id))return;val displayed=identities[agentConversationKey(c)].orEmpty().intersect(agent.displayedIdentities()).filter{it.startsWith("message:")}.toSet();if(displayed.isNotEmpty())AgentUnreadMonitor.markRead(c,displayed)}
  private fun state(key:String):ConversationReadState {val pending=identities[key];val attention=badges[key] == -2;val unread=pending?.any{it.startsWith("message:")};return ConversationReadState(if(attention)-2 else if(unread==true)-1 else if(unread==false)0 else UNREAD_UNKNOWN,unread,attention)}
- private fun updateTable(){val rows=directory.map{(key,c)->c.copy(id=key)};table.update(rows,current?.let(::agentConversationKey).orEmpty(),{state(it.id).badge},emptyMap(),identities.keys){state(it.id)}}
+ private fun updateTable(){  val rows=directory.map{(key,c)->c.copy(id=key)};table.update(rows,current?.let(::agentConversationKey).orEmpty(),{state(it.id).badge},emptyMap(),identities.keys){state(it.id)}}
  private fun refreshDirectory(){
   directory=store.conversations(io.binding()).associateBy(::agentConversationKey)
   if(current==null){val source=prefs.getString("source",null);val provider=prefs.getString("provider",null);val id=prefs.getString("session",null);directory.values.firstOrNull{it.sourceId==source&&it.id==id&&(provider==null||it.provider==provider)}?.let{current=it;browsing=false}}
@@ -68,7 +68,7 @@ internal class AgentHome(private val host:EpocHost):LinearLayout(host.activity),
   val wide=width/resources.displayMetrics.density>=720&&!compactTyping
   val listVisible=browsing||wide||current==null
   val sessionVisible=current!=null&&(!browsing||wide)
-  fun attach(view:View,visible:Boolean,params:LayoutParams){if(visible){if(view.parent==null)body.addView(view,params);else view.layoutParams=params;view.visibility=VISIBLE}else if(view.parent===body)body.removeView(view)}
+  fun attach(view:View,visible:Boolean,params:LayoutParams){if(visible){if(view.parent==null){if(view===table)body.addView(view,0,params)else body.addView(view,params)};else view.layoutParams=params;view.visibility=VISIBLE}else if(view.parent===body)body.removeView(view)}
   attach(table,listVisible,LayoutParams(if(sessionVisible)dp(280)else 0,-1,if(sessionVisible)0f else 1f))
   attach(agent,sessionVisible,LayoutParams(0,-1,1f))
   header.visibility=if(compactTyping)GONE else VISIBLE;agent.compactTyping(compactTyping)
