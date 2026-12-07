@@ -1,0 +1,9 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+ <uses-permission android:name="nl.tader.pocketoffice.permission.HUMAN_CHAT"/>
+ <queries><package android:name="nl.tader.pocketoffice"/><provider android:authorities="nl.tader.pocketoffice.human-chat"/></queries>
+ <application android:label="Chat" android:allowBackup="false" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:supportsRtl="true">
+  <activity android:name="nl.tader.humanchat.MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize" android:configChanges="keyboard|keyboardHidden|orientation|screenSize">
+   <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+  </activity>
+ </application>
+</manifest>

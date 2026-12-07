@@ -27,7 +27,7 @@ class ChatActiveInterestUiTest{
   val server=activity.getSharedPreferences("chat-server",0)
   store.putAll(JSONArray().put(JSONObject().put("id","retry-conversation").put("title","Retry fixture").put("sourceLabel","WhatsApp fixture").put("kind","human").put("connectionId","retry-source").put("sourceId","retry-source").put("contract",true).put("enabled",true)))
   activity.getSharedPreferences("chat-ui",0).edit().putString("tabs","[\"retry-conversation\"]").putString("active","retry-conversation").commit()
-  server.edit().putString("url","https://retry.invalid").putString("token","invalid-fixture").putString("iv","invalid-fixture").commit()
+  server.edit().putString("url","https://retry.invalid").putString("binding","fixture-binding").putString("iv","invalid-fixture").commit()
   activity.open(ChatApp());shadowOf(Looper.getMainLooper()).idle()
   val workspace=all(activity.window.decorView).first{it.javaClass.simpleName=="ChatWorkspace"}
   @Suppress("UNCHECKED_CAST") val retry=workspace.javaClass.getDeclaredField("readAfter").apply{isAccessible=true}.get(workspace) as MutableMap<String,Long>
@@ -62,7 +62,7 @@ class ChatActiveInterestUiTest{
   val server=activity.getSharedPreferences("chat-server",0)
   // A non-empty binding without working credentials: normal transport cannot
   // decrypt this fixture, so it cannot send HTTP while this view is exercised.
-  server.edit().putString("url","https://active-chat.invalid").putString("token","invalid-fixture-ciphertext").putString("iv","invalid-fixture-iv").commit()
+  server.edit().putString("url","https://active-chat.invalid").putString("binding","fixture-binding").putString("iv","invalid-fixture-iv").commit()
   val update=workspace.javaClass.getDeclaredMethod("visibleInterest").apply{isAccessible=true}
   val render=workspace.javaClass.getDeclaredMethod("render",java.lang.Boolean.TYPE).apply{isAccessible=true}
   val root=View::class.java.getDeclaredMethod("getViewRootImpl").apply{isAccessible=true}.invoke(activity.window.decorView)

@@ -1,0 +1,88 @@
+name: Human Chat APK
+on:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: true
+      expected_sha:
+        type: string
+        default: ''
+      publish:
+        type: boolean
+        default: false
+    secrets:
+      ANDROID_KEYSTORE_BASE64:
+        required: false
+      ANDROID_KEYSTORE_PASSWORD:
+        required: false
+      ANDROID_KEY_ALIAS:
+        required: false
+      ANDROID_KEY_PASSWORD:
+        required: false
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.ref }}
+          path: pocket-office-chat
+          persist-credentials: false
+      - name: Resolve pinned toolkit
+        id: toolkit
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          python3 - <<'PY'
+          import json,os,re,subprocess
+          from pathlib import Path
+          root=Path('pocket-office-chat')
+          head=subprocess.check_output(['git','-C',str(root),'rev-parse','HEAD'],text=True).strip()
+          expected=os.environ.get('EXPECTED_SHA','')
+          if expected and head!=expected: raise SystemExit('Dispatched revision mismatch')
+          pin=json.loads((root/'.github/components.json').read_text())['pocket-office-toolkit']
+          if not re.fullmatch('[a-f0-9]{40}',pin): raise SystemExit('Toolkit must be pinned')
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f: f.write('sha='+pin+'\n')
+          PY
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: tader/pocket-office-toolkit
+          ref: ${{ steps.toolkit.outputs.sha }}
+          path: pocket-office-toolkit
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+        with:
+          packages: platform-tools platforms;android-36 build-tools;36.0.0
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c
+      - name: Test libraries and build the independent application
+        working-directory: pocket-office-chat
+        env:
+          PUBLISH: ${{ inputs.publish }}
+          SOURCE_REF: ${{ inputs.ref }}
+          BUILD_CODE: ${{ github.run_number }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          python3 -m unittest discover -s .github/scripts
+          python3 .github/scripts/build-chat.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: android-chat
+          path: pocket-office-chat/dist/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: chat-test-reports
+          path: pocket-office-chat/android/**/build/reports/
+          if-no-files-found: ignore

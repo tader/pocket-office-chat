@@ -81,7 +81,7 @@ class UnreadWorkspaceTest {
   workspace.javaClass.getDeclaredField("thread").apply{isAccessible=true}.set(workspace,"root");seek.set(workspace,invoke("boundaryKey"));invoke("leaveThread");assertNull(seek.get(workspace))
  }
  private fun configureHistoryFixture(){
-  activity.getSharedPreferences("chat-server",0).edit().putString("url","https://fixture.invalid").putString("token","synthetic").putString("iv","synthetic").commit()
+  activity.getSharedPreferences("chat-server",0).edit().putString("url","https://fixture.invalid").putString("binding","fixture-binding").putString("iv","synthetic").commit()
   val binding=(get("transport") as ChatTransport).activeBinding();store.saveUnreadOwner(ChatStore.UnreadOwner(UnreadDatabaseBinding.key(binding)));UnreadDatabaseBinding.read(activity,binding,store)
   LiveUpdates.active=true;LiveUpdates.ready=true
  }

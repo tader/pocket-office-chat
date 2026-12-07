@@ -179,7 +179,7 @@ class ChatNavigationTest{
   val workspace=all(activity.window.decorView).first{it.javaClass.simpleName=="ChatWorkspace"}
   val tabs=workspace.javaClass.getDeclaredField("tabsScroll").apply{isAccessible=true}
   val before=tabs.get(workspace) as android.widget.HorizontalScrollView;before.scrollTo(400,0);val offset=before.scrollX
-  val version=workspace.javaClass.getDeclaredField("agentBadgeRevision").apply{isAccessible=true};version.setLong(workspace,version.getLong(workspace)+1)
+  ChatStore(activity).use{it.markRead(ids.first(),true)}
   workspace.javaClass.getDeclaredMethod("render",Boolean::class.javaPrimitiveType).apply{isAccessible=true}.invoke(workspace,false);repeat(2){layout()}
   assertSame("badge refresh keeps scroller",before,tabs.get(workspace));assertEquals("width ${before.width}, child ${before.getChildAt(0).width}",offset,(tabs.get(workspace) as android.widget.HorizontalScrollView).scrollX)
  }

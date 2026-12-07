@@ -1,8 +1,7 @@
 pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
 dependencyResolutionManagement { repositories { google(); mavenCentral(); maven("https://jitpack.io") { content { includeGroup("com.github.termux.termux-app") } } } }
 rootProject.name = "PocketOfficeChat"
-include(":bridge")
-project(":bridge").projectDir = file("../../pocket-office-core/android/bridge")
+include(":agent", ":network", ":handoff", ":app")
 include(":chat")
 project(":chat").projectDir = file("chat")
 include(":toolkit")
