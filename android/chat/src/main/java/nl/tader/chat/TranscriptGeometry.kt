@@ -5,7 +5,8 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.view.View
 
-/** Read-only geometry, in screen coordinates. In particular, a clipped row's visible top is
+/** Read-only geometry, in root-view coordinates (the space of getGlobalVisibleRect).
+ * In particular, a clipped row's visible top is
  * not its original top. Map the original edge through zoom, then compare it with the padded,
  * ancestor-clipped viewport. No read acknowledgements or history queries belong here. */
 internal class TranscriptGeometry(private val viewport:View){
@@ -13,7 +14,6 @@ internal class TranscriptGeometry(private val viewport:View){
  private val usable=RectF()
  private val edge=RectF()
  private val transform=Matrix()
- private val origin=IntArray(2)
  private fun map(view:View,rect:RectF){
   transform.reset();var child=view;val root=view.rootView
   while(child!==root){
@@ -21,7 +21,7 @@ internal class TranscriptGeometry(private val viewport:View){
    val parent=child.parent as? View?:break
    transform.postTranslate((child.left-parent.scrollX).toFloat(),(child.top-parent.scrollY).toFloat());child=parent
   }
-  root.getLocationOnScreen(origin);transform.postTranslate(origin[0].toFloat(),origin[1].toFloat());transform.mapRect(rect)
+  transform.mapRect(rect)
  }
  private fun viewportBounds():Boolean{
   if(!viewport.isShown||viewport.width<=0||viewport.height<=0||!viewport.getGlobalVisibleRect(clip))return false

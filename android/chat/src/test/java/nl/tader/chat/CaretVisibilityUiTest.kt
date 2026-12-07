@@ -69,6 +69,19 @@ class CaretVisibilityUiTest {
   nav.viewport(true,false);assertEquals(View.INVISIBLE,up.visibility);assertTrue(button("chat.latest").hasFocus());assertEquals(y,scroll.scrollY)
   nav.viewport(true,true);assertTrue(viewport.hasFocus());assertFalse(up.hasFocus());assertEquals(width,scroll.width);assertEquals(y,scroll.scrollY)
  }
+ @Test fun offsetWindowUsesRootCoordinatesForBothUnreadAndLatestEdges(){
+  val info=org.robolectric.util.ReflectionHelpers.getField<Any>(viewport,"mAttachInfo")
+  val left=org.robolectric.util.ReflectionHelpers.getField<Int>(info,"mWindowLeft");val top=org.robolectric.util.ReflectionHelpers.getField<Int>(info,"mWindowTop")
+  try{
+   // Model a split-screen/window-manager origin without moving any views inside that window.
+   org.robolectric.util.ReflectionHelpers.setField(info,"mWindowLeft",180);org.robolectric.util.ReflectionHelpers.setField(info,"mWindowTop",220)
+   val location=IntArray(2);viewport.rootView.getLocationOnScreen(location);assertTrue(location[1]>=220)
+   scroll.restore(unread.top,false);layout();assertEquals(View.INVISIBLE,button("chat.firstUnread").visibility)
+   scroll.restore(unread.top+1,false);layout();assertEquals(View.VISIBLE,button("chat.firstUnread").visibility)
+   scroll.jumpLatest();layout();assertEquals(View.INVISIBLE,button("chat.latest").visibility)
+   scroll.restore(scroll.scrollY-1,false);layout();assertEquals(View.VISIBLE,button("chat.latest").visibility)
+  }finally{org.robolectric.util.ReflectionHelpers.setField(info,"mWindowLeft",left);org.robolectric.util.ReflectionHelpers.setField(info,"mWindowTop",top)}
+ }
  @Test fun allFitAndNoBoundaryStatesAvoidRedundantControlsButRetainRecovery(){
   content.removeAllViews();content.addView(unread,LinearLayout.LayoutParams(-1,80));nav.bind(UnreadTarget(UnreadLocation.READY,"short"));scroll.jumpLatest();layout()
   assertEquals(View.INVISIBLE,button("chat.firstUnread").visibility);assertEquals(View.INVISIBLE,button("chat.latest").visibility)

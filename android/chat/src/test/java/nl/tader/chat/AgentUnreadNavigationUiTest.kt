@@ -81,6 +81,19 @@ class AgentUnreadNavigationUiTest {
   store.putHistory(source.scope("binding"),"session",JSONObject().put("page",JSONObject().put("pagination",JSONObject().put("offset",0)).put("data",messages)));snapshot();layoutCarets()
   assertEquals(first,list.firstVisiblePosition);assertEquals(top,list.getChildAt(0).top);assertFalse(field("followLatest").getBoolean(workspace));assertEquals(View.VISIBLE,caret("chat.latest").visibility);assertEquals(8,input.selectionStart);assertEquals("Synthetic agent retained draft",input.text.toString())
  }
+ @Test fun cachedLatestAlignmentIsNotCancelledByAHeldRefresh(){
+  longHistory();val list=field("list").get(workspace) as ListView;list.setSelectionFromTop(list.count-1,0);layoutCarets()
+  makeVisible();historyGate=CountDownLatch(1);historyStarted=CountDownLatch(1);failHistory=false
+  try{
+   workspace.jumpLatest();assertTrue(historyStarted!!.await(2,TimeUnit.SECONDS));assertTrue(field("historyLoading").getBoolean(workspace))
+   val root=activity.window.decorView;root.measure(View.MeasureSpec.makeMeasureSpec(1200,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(800,View.MeasureSpec.EXACTLY));root.layout(0,0,1200,800)
+   Shadows.shadowOf(Looper.getMainLooper()).idle()
+   // Assert the native bottom-alignment request before releasing the worker. API35 fixtures
+   // additionally assert the rendered oversized row bottom during the held response.
+   assertTrue(org.robolectric.util.ReflectionHelpers.getField<Int>(list,"mSpecificTop")<0)
+   assertTrue(field("historyLoading").getBoolean(workspace))
+  }finally{historyGate!!.countDown();drain()}
+ }
  @Test fun sessionSwitchRestoresHistoryFollowDraftAndCursorWithoutLendingTheBoundary(){
   val input=field("input").get(workspace) as EditText;assertTrue(input.imeOptions and android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI!=0);input.setText("Keep agent draft");input.setSelection(4);field("historyOffset").setInt(workspace,100);field("followLatest").setBoolean(workspace,false);snapshot();workspace.suspendWork();drain()
   val other=conversation.copy(id="other");workspace.captureUnread(other,emptySet(),false,true,"dataset-one");workspace.activate(other);drain();assertEquals(UnreadLocation.NONE,(field("unreadTarget").get(workspace) as UnreadTarget).location)

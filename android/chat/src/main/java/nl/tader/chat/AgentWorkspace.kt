@@ -146,7 +146,7 @@ class AgentWorkspace(
    val target=latestAfterLayout?:return
    post{
     if(latestAfterLayout!==target)return@post
-    if(epoch!=target.epoch||snapshotVersion!=target.snapshot||!followLatest||historyOffset!=0||historyLoading){latestAfterLayout=null;return@post}
+    if(epoch!=target.epoch||snapshotVersion!=target.snapshot||!followLatest||historyOffset!=0){latestAfterLayout=null;return@post}
     val last=getChildAt(childCount-1)?.takeIf{lastVisiblePosition==count-1}
     if(last==null&&count>0){setSelection(count-1);return@post}
     latestAfterLayout=null
