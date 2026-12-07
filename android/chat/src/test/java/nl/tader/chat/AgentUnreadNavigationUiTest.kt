@@ -54,6 +54,13 @@ class AgentUnreadNavigationUiTest {
   workspace.captureUnread(conversation,emptySet(),false,true,"dataset-one");workspace.activate(conversation);drain()
   assertEquals(100,field("historyOffset").getInt(workspace));assertFalse(field("followLatest").getBoolean(workspace));assertEquals("Keep agent draft",input.text.toString());assertEquals(4,input.selectionStart)
  }
+ @Test fun compactTypingKeepsMultilineDraftCursorAndCriticalStatusWhileGivingMessagesSpace(){
+  val input=field("input").get(workspace) as EditText;input.setText("Synthetic draft\nsecond line\nthird line");input.setSelection(6)
+  workspace.compactTyping(true);assertEquals(1,input.maxLines);assertEquals(6,input.selectionStart);assertTrue(input.text.contains("third line"))
+  val composer=field("composer").get(workspace) as ComposerView;assertEquals(View.GONE,composer.destination.visibility)
+  field("admissionUncertain").setBoolean(workspace,true);AgentWorkspace::class.java.getDeclaredMethod("renderStatus").apply{isAccessible=true}.invoke(workspace);assertEquals(View.VISIBLE,(field("status").get(workspace) as TextView).visibility)
+  workspace.compactTyping(false);assertEquals(4,input.maxLines);assertEquals(6,input.selectionStart);assertEquals(View.VISIBLE,composer.destination.visibility)
+ }
  private fun makeVisible(){
   LiveUpdates.active=true
   val attach=org.robolectric.util.ReflectionHelpers.getField<Any>(workspace,"mAttachInfo")

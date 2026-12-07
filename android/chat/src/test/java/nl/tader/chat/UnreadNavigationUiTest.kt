@@ -51,10 +51,10 @@ class UnreadNavigationUiTest {
  }
  @Test fun actionsAreNativeKeyboardTargetsAndUnknownForcedLoadingAreTruthful(){
   val a=Robolectric.buildActivity(EpocActivity::class.java).setup().get();Ui.setLanguage(a,"en");var first=0;var latest=0
-  val bar=UnreadNavigationView(a,{first++},{latest++});val buttons=all(bar).filterIsInstance<Button>();val status=all(bar).filterIsInstance<TextView>().first{it.tag=="chat.unread.status"}
-  bar.bind(UnreadTarget(UnreadLocation.READY,"message"));buttons[0].performClick();buttons[1].performClick();assertEquals(1,first);assertEquals(1,latest);assertEquals(View.GONE,status.visibility)
-  bar.bind(UnreadTarget(UnreadLocation.FORCED));assertFalse(buttons[0].isEnabled);assertTrue(status.text.toString().contains("manually"))
-  bar.bind(UnreadTarget(UnreadLocation.LOADING));assertFalse(buttons[0].isEnabled);assertTrue(status.text.toString().contains("Loading"))
+  val bar=UnreadNavigationView(a,{first++},{latest++});val buttons=all(bar).filterIsInstance<Button>()
+  bar.bind(UnreadTarget(UnreadLocation.READY,"message"));buttons[0].performClick();buttons[1].performClick();assertEquals(1,first);assertEquals(1,latest);assertEquals("",buttons[0].text.toString());assertTrue(buttons[0].contentDescription.contains("First unread"))
+  bar.bind(UnreadTarget(UnreadLocation.FORCED));assertFalse(buttons[0].isEnabled);assertTrue(buttons[0].contentDescription.toString().contains("manually"))
+  bar.bind(UnreadTarget(UnreadLocation.LOADING));assertFalse(buttons[0].isEnabled);assertTrue(buttons[0].contentDescription.toString().contains("Loading"))
   bar.bind(UnreadTarget(UnreadLocation.UNKNOWN),false);assertFalse(buttons[0].isEnabled);assertTrue(buttons[1].isEnabled)
   bar.bind(UnreadTarget(UnreadLocation.RETRY));assertTrue(buttons[0].isEnabled);assertTrue(buttons[0].isFocusable)
   a.finish()
@@ -66,6 +66,29 @@ class UnreadNavigationUiTest {
   layout(720,500);scroll.jumpTo(messages[5]);layout(720,500);assertEquals(messages[5].top,scroll.scrollY);assertFalse(scroll.followsLatest())
   val y=scroll.position();scroll.restore(y,false);layout(1100,400);assertEquals(y,scroll.position());assertFalse(scroll.followsLatest())
   scroll.jumpLatest();layout(1100,400);assertTrue(scroll.followsLatest());assertTrue(scroll.scrollY>y)
+  a.finish()
+ }
+ @Test fun caretHitRegionsNeverCoverTranscriptAtNormalOrShortKeyboardHeights(){
+  val a=Robolectric.buildActivity(EpocActivity::class.java).setup().get()
+  val content=TextView(a).apply{text="Synthetic selectable transcript";setTextIsSelectable(true)}
+  val nav=UnreadNavigationView(a,{},{});nav.bind(UnreadTarget(UnreadLocation.RETRY))
+  val viewport=ConversationViewport(a,content,nav);val d=a.resources.displayMetrics.density
+  fun layout(w:Int,h:Int){viewport.measure(View.MeasureSpec.makeMeasureSpec((w*d).toInt(),View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec((h*d).toInt(),View.MeasureSpec.EXACTLY));viewport.layout(0,0,viewport.measuredWidth,viewport.measuredHeight)}
+  for(width in listOf(320,960)){
+   layout(width,240);assertTrue(content.right<nav.left);assertEquals(LinearLayout.VERTICAL,nav.orientation)
+   val targets=all(nav).filterIsInstance<Button>();targets.forEach{assertEquals((48*d+.5f).toInt(),it.width);assertEquals((48*d+.5f).toInt(),it.height)}
+   layout(width,120);assertTrue(content.bottom<=nav.top);assertEquals(LinearLayout.HORIZONTAL,nav.orientation);assertEquals((96*d+.5f).toInt(),nav.width)
+   for(height in listOf(24,48,80)){layout(width,height);assertEquals(View.INVISIBLE,nav.visibility);assertEquals(viewport.height,content.height);assertEquals(viewport.width,content.width)}
+   layout(width,240);assertEquals(View.VISIBLE,nav.visibility);assertTrue(content.right<nav.left)
+   nav.visibility=View.GONE;layout(width,240);assertEquals(viewport.width,content.width);nav.visibility=View.VISIBLE
+  }
+  a.finish()
+ }
+ @Test fun caretAccessibilityKeepsStateAndLanguageWithoutScalingHitRegions(){
+  val a=Robolectric.buildActivity(EpocActivity::class.java).setup().get();Ui.setLanguage(a,"en")
+  val nav=UnreadNavigationView(a,{},{});val buttons=all(nav).filterIsInstance<Button>()
+  UnreadLocation.values().forEach{state->nav.bind(UnreadTarget(state));assertTrue(buttons[0].contentDescription.contains("Ctrl+U"));assertEquals(buttons[0].contentDescription,buttons[0].tooltipText);assertTrue(buttons[0].text.isEmpty())}
+  Ui.setLanguage(a,"nl");nav.bind(UnreadTarget(UnreadLocation.RETRY));assertTrue(buttons[0].contentDescription.contains("opnieuw"));assertTrue(buttons[1].contentDescription.contains("nieuwste"))
   a.finish()
  }
 }

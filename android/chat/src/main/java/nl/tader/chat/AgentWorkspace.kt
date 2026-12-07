@@ -86,7 +86,8 @@ class AgentWorkspace(
  private fun hideNavigationKeyboard(){(context.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)?.hideSoftInputFromWindow(windowToken,0)}
  fun jumpLatest(){hideNavigationKeyboard();latestAfterLayout=null;userScrolling=false;keyboardOrigin=null;seekingFirst=false;followLatest=true;restoringPosition=null;loadHistory(0)}
  private val unreadNavigation by lazy{UnreadNavigationView(context,{firstUnread()},{jumpLatest()})}
- fun compactTyping(value:Boolean){unreadNavigation.visibility=if(value)GONE else VISIBLE}
+ private var compactConversationTyping=false
+ fun compactTyping(value:Boolean){if(compactConversationTyping==value)return;compactConversationTyping=value;renderStatus()}
  private fun renderUnreadNavigation(){
   val value=if(!unreadKnown)UnreadTarget(UnreadLocation.UNKNOWN)else if(historyLoading)UnreadTarget(UnreadLocation.LOADING)else if(historyFailed||lastError!=null&&unreadTarget.location==UnreadLocation.OUTSIDE)UnreadTarget(UnreadLocation.RETRY)else unreadTarget
   unreadNavigation.bind(value,unreadKnown&&!historyLoading&&(historyMore||value.location==UnreadLocation.RETRY))
@@ -170,7 +171,7 @@ class AgentWorkspace(
  init{
   orientation=VERTICAL;visibility=GONE
   status.textSize=12f;status.setPadding(dp(10),dp(5),dp(10),dp(5));status.visibility=GONE;addView(status)
-  addView(ContentZoom(context,"Chat",list),LayoutParams(-1,0,1f));addView(unreadNavigation,LayoutParams(-1,-2));addView(controls)
+  addView(ConversationViewport(context,ContentZoom(context,"Chat",list),unreadNavigation),LayoutParams(-1,0,1f));addView(controls)
   input.apply{imeOptions=imeOptions or android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI;Ui.watch(this,"agent-hint"){hint=AgentUi.word(AgentWord.INPUT);contentDescription=hint};setOnKeyListener{_,key,e->if(key==KeyEvent.KEYCODE_ENTER&&!e.isShiftPressed){if(e.action==KeyEvent.ACTION_DOWN&&e.repeatCount==0)send();true}else false};addTextChangedListener(object:TextWatcher{override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){};override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){if(!changing){editing++;nextDraftRevision();renderStatus();main.removeCallbacks(saveDraft);main.postDelayed(saveDraft,200)}};override fun afterTextChanged(s:Editable?){} })}
   addView(composer,LayoutParams(-1,-2).apply{setMargins(dp(6),dp(2),dp(6),dp(6))})
   Ui.watch(this,"agent-localization"){renderStatus();renderControls()}
@@ -268,9 +269,13 @@ class AgentWorkspace(
     sendInFlight || latestRun?.optString("status") in listOf("queued","started","running")->AgentUi.word(AgentWord.WORKING)
     else->""
    }
-   status.visibility=if(status.text.isEmpty())GONE else VISIBLE
+   // Approval actions remain visible below the transcript. In a short IME viewport their
+   // duplicate attention banner and the working summary yield space; uncertainty/errors do not.
+   status.visibility=if(status.text.isEmpty()||compactConversationTyping&&!admissionUncertain&&!actionable)GONE else VISIBLE
   }
   composer.destination(source?.let{"${it.label} · ${it.profile}"}?:AgentUi.word(AgentWord.NO_SESSION))
+  composer.destination.visibility=if(compactConversationTyping)GONE else VISIBLE
+  input.maxLines=if(compactConversationTyping)1 else 4
   input.isEnabled=draftLoaded&&source?.let{it.enabled&&it.canSend}==true
   rows.setAdmissionPending(sendInFlight&&protocol&&!authPaused&&!admissionUncertain&&currentControls.isEmpty()&&source?.let{it.enabled&&it.canSend}==true);composer.refresh();NativeToolbar.refresh(controls);rows.setActive(visible()&&!authPaused&&source?.let{it.enabled&&it.canSend}==true)
  }
