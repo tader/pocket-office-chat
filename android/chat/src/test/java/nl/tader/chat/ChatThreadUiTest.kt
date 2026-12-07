@@ -27,7 +27,7 @@ class ChatThreadUiTest{
   activity.open(ChatApp());Shadows.shadowOf(Looper.getMainLooper()).idle()
   val workspace=all(activity.window.decorView).first{it.javaClass.simpleName=="ChatWorkspace"}
   fun invoke(name:String){workspace.javaClass.getDeclaredMethod(name).apply{isAccessible=true}.invoke(workspace)}
-  val input=all(activity.window.decorView).filterIsInstance<EditText>().first();input.setText("Main draft")
+  val input=all(activity.window.decorView).filterIsInstance<EditText>().first{it.contentDescription==Ui.text("Chat invoer")};input.setText("Main draft")
   invoke("reply");val dialog=PopupRegistry.active().last() as AlertDialog
   dialog.listView.performItemClick(dialog.listView.getChildAt(0),0,0)
   assertEquals("",input.text.toString());input.setText("Thread reply");invoke("send")
@@ -41,7 +41,7 @@ class ChatThreadUiTest{
   LiveUpdates.active=false;LiveUpdates.ready=false;val activity=Robolectric.buildActivity(EpocActivity::class.java).setup().visible().get();val store=ChatStore(activity);val id="scan-fixture";store.put(id,"Fixture","Local","human");activity.getSharedPreferences("chat-ui",0).edit().putString("tabs",JSONArray().put(id).toString()).putString("active",id).commit();activity.open(ChatApp());Shadows.shadowOf(Looper.getMainLooper()).idle()
   val workspace=all(activity.window.decorView).first{it.javaClass.simpleName=="ChatWorkspace"};val storage=workspace.javaClass.getDeclaredField("storage").apply{isAccessible=true}.get(null) as java.util.concurrent.ExecutorService;val flush=workspace.javaClass.getDeclaredMethod("flush").apply{isAccessible=true};val loading=workspace.javaClass.getDeclaredField("outboxLoading").apply{isAccessible=true};val gate=java.util.concurrent.CountDownLatch(1);storage.execute{gate.await()}
   try{activity.getSharedPreferences("chat-server",0).edit().putString("url","https://fixture.invalid").putString("token","fixture").putString("iv","fixture").commit();LiveUpdates.active=true;LiveUpdates.ready=true
-   flush.invoke(workspace);assertEquals(true,loading.get(workspace));flush.invoke(workspace);assertEquals(true,loading.get(workspace));val input=all(activity.window.decorView).filterIsInstance<EditText>().first();input.setText("Usable while scanning");assertEquals("Usable while scanning",input.text.toString());gate.countDown();storage.submit{}.get(5,java.util.concurrent.TimeUnit.SECONDS);Shadows.shadowOf(Looper.getMainLooper()).idle();assertEquals(false,loading.get(workspace))
+   flush.invoke(workspace);assertEquals(true,loading.get(workspace));flush.invoke(workspace);assertEquals(true,loading.get(workspace));val input=all(activity.window.decorView).filterIsInstance<EditText>().first{it.contentDescription==Ui.text("Chat invoer")};input.setText("Usable while scanning");assertEquals("Usable while scanning",input.text.toString());gate.countDown();storage.submit{}.get(5,java.util.concurrent.TimeUnit.SECONDS);Shadows.shadowOf(Looper.getMainLooper()).idle();assertEquals(false,loading.get(workspace))
   }finally{gate.countDown();LiveUpdates.active=false;LiveUpdates.ready=false;activity.getSharedPreferences("chat-server",0).edit().clear().commit();PopupRegistry.active().forEach{it.dismiss()};activity.finish();Shadows.shadowOf(Looper.getMainLooper()).idle();storage.submit{}.get(5,java.util.concurrent.TimeUnit.SECONDS);(workspace.javaClass.getDeclaredField("store").apply{isAccessible=true}.get(workspace) as ChatStore).close();store.close()}
  }
  @Test fun receiptStorageRunsInBackgroundAndRetriesWithoutResending(){
@@ -50,7 +50,7 @@ class ChatThreadUiTest{
   val workspace=all(activity.window.decorView).first{it.javaClass.simpleName=="ChatWorkspace"};val storage=workspace.javaClass.getDeclaredField("storage").apply{isAccessible=true}.get(null) as java.util.concurrent.ExecutorService;val record=workspace.javaClass.getDeclaredMethod("recordReceipt",String::class.java,String::class.java,String::class.java).apply{isAccessible=true};val retry=workspace.javaClass.getDeclaredMethod("persistReceipt",String::class.java).apply{isAccessible=true}
   val gate=java.util.concurrent.CountDownLatch(1);storage.execute{gate.await()};try{
    store.writableDatabase.execSQL("CREATE TRIGGER fail_receipt BEFORE UPDATE OF state ON messages WHEN NEW.state='accepted' BEGIN SELECT RAISE(ABORT,'temporary failure'); END")
-   record.invoke(workspace,op,"accepted","remote-id");val input=all(activity.window.decorView).filterIsInstance<EditText>().first();input.setText("Still responsive");assertEquals("Still responsive",input.text.toString());assertEquals(op,store.pending().single().getString("opId"))
+   record.invoke(workspace,op,"accepted","remote-id");val input=all(activity.window.decorView).filterIsInstance<EditText>().first{it.contentDescription==Ui.text("Chat invoer")};input.setText("Still responsive");assertEquals("Still responsive",input.text.toString());assertEquals(op,store.pending().single().getString("opId"))
    gate.countDown();storage.submit{}.get(5,java.util.concurrent.TimeUnit.SECONDS);Shadows.shadowOf(Looper.getMainLooper()).idle()
    @Suppress("UNCHECKED_CAST") val inFlight=workspace.javaClass.getDeclaredField("inFlight").apply{isAccessible=true}.get(workspace) as Set<String>;assertTrue("An unpersisted receipt must block resending",op in inFlight);assertEquals(op,store.pending().single().getString("opId"))
    store.writableDatabase.execSQL("DROP TRIGGER fail_receipt");retry.invoke(workspace,op);storage.submit{}.get(5,java.util.concurrent.TimeUnit.SECONDS);Shadows.shadowOf(Looper.getMainLooper()).idle();assertTrue(store.pending().isEmpty());assertEquals("accepted",store.messages(id).single().getString("state"));assertFalse(op in inFlight)
@@ -62,8 +62,8 @@ class ChatThreadUiTest{
   val workspace=all(activity.window.decorView).first{it.javaClass.simpleName=="ChatWorkspace"};val storage=workspace.javaClass.getDeclaredField("storage").apply{isAccessible=true}.get(null) as java.util.concurrent.ExecutorService;val persist=workspace.javaClass.getDeclaredMethod("persistDraft").apply{isAccessible=true};val activate=workspace.javaClass.getDeclaredMethod("activate",String::class.java).apply{isAccessible=true}
   val gate=java.util.concurrent.CountDownLatch(1);storage.execute{gate.await()};try{
    store.writableDatabase.execSQL("CREATE TRIGGER fail_retry_a BEFORE INSERT ON drafts WHEN NEW.conversation='retry-a' BEGIN SELECT RAISE(ABORT,'temporary failure'); END")
-   all(activity.window.decorView).filterIsInstance<EditText>().first().setText("Keep this draft");persist.invoke(workspace);activate.invoke(workspace,b);gate.countDown();storage.submit{}.get(5,java.util.concurrent.TimeUnit.SECONDS);Shadows.shadowOf(Looper.getMainLooper()).idle()
-   assertEquals("",store.draft(a).first);store.writableDatabase.execSQL("DROP TRIGGER fail_retry_a");activate.invoke(workspace,a);assertEquals("Keep this draft",all(activity.window.decorView).filterIsInstance<EditText>().first().text.toString());persist.invoke(workspace);storage.submit{}.get(5,java.util.concurrent.TimeUnit.SECONDS);Shadows.shadowOf(Looper.getMainLooper()).idle();assertEquals("Keep this draft",store.draft(a).first)
+   all(activity.window.decorView).filterIsInstance<EditText>().first{it.contentDescription==Ui.text("Chat invoer")}.setText("Keep this draft");persist.invoke(workspace);activate.invoke(workspace,b);gate.countDown();storage.submit{}.get(5,java.util.concurrent.TimeUnit.SECONDS);Shadows.shadowOf(Looper.getMainLooper()).idle()
+   assertEquals("",store.draft(a).first);store.writableDatabase.execSQL("DROP TRIGGER fail_retry_a");activate.invoke(workspace,a);assertEquals("Keep this draft",all(activity.window.decorView).filterIsInstance<EditText>().first{it.contentDescription==Ui.text("Chat invoer")}.text.toString());persist.invoke(workspace);storage.submit{}.get(5,java.util.concurrent.TimeUnit.SECONDS);Shadows.shadowOf(Looper.getMainLooper()).idle();assertEquals("Keep this draft",store.draft(a).first)
   }finally{gate.countDown();PopupRegistry.active().forEach{it.dismiss()};activity.finish();Shadows.shadowOf(Looper.getMainLooper()).idle();storage.submit{}.get(5,java.util.concurrent.TimeUnit.SECONDS);(workspace.javaClass.getDeclaredField("store").apply{isAccessible=true}.get(workspace) as ChatStore).close();store.close()}
  }
  @Test fun prependingOlderRowsPreservesTheVisibleMessage(){
@@ -129,6 +129,23 @@ class ChatThreadUiTest{
    all(workspace).filterIsInstance<ChatTranscript>().single().onLatest?.invoke();Shadows.shadowOf(Looper.getMainLooper()).idle()
    assertTrue(store.isForcedUnread("blocked-restart"));assertFalse(UnreadDatabaseBinding.readsReady(activity))
   }finally{activity.finish();gate.countDown();executor.submit{}.get(5,java.util.concurrent.TimeUnit.SECONDS);Shadows.shadowOf(Looper.getMainLooper()).idle();store.close()}
+ }
+
+ @Test fun switchingBackRestoresThreadDraftAndSelectingCurrentKeepsIt(){
+  LiveUpdates.active=false;LiveUpdates.ready=false
+  val activity=Robolectric.buildActivity(EpocActivity::class.java).setup().visible().get();val store=ChatStore(activity)
+  store.put(JSONObject().put("id","thread-home").put("title","Channel").put("sourceLabel","Messaging").put("kind","human").put("contract",true).put("conversationKind","channel"));store.put("other-home","Other","Signal","human")
+  store.receive("thread-home",JSONArray().put(JSONObject().put("id","thread-root").put("text","Root message").put("created",1)))
+  activity.getSharedPreferences("chat-ui",0).edit().putString("tabs","[\"thread-home\",\"other-home\"]").putString("active","thread-home").commit();activity.open(ChatApp());Shadows.shadowOf(Looper.getMainLooper()).idle()
+  val w=all(activity.window.decorView).first{it.javaClass.simpleName=="ChatWorkspace"};val input=all(w).filterIsInstance<EditText>().first{it.contentDescription==Ui.text("Chat invoer")}
+  val storage=w.javaClass.getDeclaredField("storage").apply{isAccessible=true}.get(null) as java.util.concurrent.ExecutorService
+  fun activate(id:String){w.javaClass.getDeclaredMethod("activate",String::class.java).apply{isAccessible=true}.invoke(w,id);storage.submit{}.get(5,java.util.concurrent.TimeUnit.SECONDS);Shadows.shadowOf(Looper.getMainLooper()).idle()}
+  try{
+   w.javaClass.getDeclaredMethod("reply").apply{isAccessible=true}.invoke(w);val dialog=PopupRegistry.active().last() as AlertDialog;dialog.listView.performItemClick(null,0,0)
+   input.setText("Thread draft");input.setSelection(4);activate("other-home");activate("thread-home")
+   assertEquals("thread-root",w.javaClass.getDeclaredField("thread").apply{isAccessible=true}.get(w));assertEquals("Thread draft",input.text.toString());assertEquals(4,input.selectionStart)
+   activate("thread-home");assertEquals("Thread draft",input.text.toString());assertEquals("thread-root",w.javaClass.getDeclaredField("thread").apply{isAccessible=true}.get(w))
+  }finally{PopupRegistry.active().forEach{it.dismiss()};activity.finish();storage.submit{}.get(5,java.util.concurrent.TimeUnit.SECONDS);Shadows.shadowOf(Looper.getMainLooper()).idle();(w.javaClass.getDeclaredField("store").apply{isAccessible=true}.get(w) as ChatStore).close();store.close()}
  }
 
 }
