@@ -28,4 +28,13 @@ class ChatBindingRecoveryTest {
  @Test fun unknownPopulatedStoreIsNotAdopted(){ChatStore(context,"unknown-owner.sqlite").use{it.put("c","Conversation","Fixture","human");try{it.bindVerified("new",dataset,generation);fail()}catch(_:IllegalArgumentException){};assertNull(it.unreadOwner())}}
  @Test fun refusedOrUncertainSendDoesNotBlockLaterQueuedMessages(){ChatStore(context,"refused-outbox.sqlite").use{store->binding("fixture");store.put("c","Conversation","Fixture","human");val refused=store.queue("c","Out of window","thread","old-reply");val next=store.queue("c","Independent message");store.state(refused,"rejected",uiStatus="chat_thread_target_mismatch");assertEquals(next,store.pending().single().getString("opId"));store.state(refused,"uncertain");assertEquals(next,store.pending().single().getString("opId"))}}
  @Test fun invalidReceiptBecomesUncertainInsteadOfCrashingTheUi(){var outcome:ChatTransport.SendFailure?=null;ChatTransport(context).dispatchSendResult(org.json.JSONObject(),{require(it.has("opId"))},{outcome=it});assertEquals(nl.tader.handoff.HumanDelivery.UNKNOWN,outcome?.delivery);assertFalse(outcome!!.permanent)}
+ @Test fun dequeuedOperationKeepsItsBindingWhenReauthorizationWinsBeforeIpc(){
+  val name="dequeue-binding-race.sqlite";var snapshot=org.json.JSONObject()
+  ChatStore(context,name).use{store->store.bindVerified("old",dataset,generation);binding("old");store.put("c","Conversation","Fixture","human");store.queue("c","Old authority");snapshot=store.pending().single();store.bindVerified("new",dataset,generation);binding("new")}
+  val called=java.util.concurrent.CountDownLatch(1);var actual="";var accepted=0
+  val transport=ChatTransport(context){_,_,payload,expected->actual=expected;if(expected=="new")accepted++;assertFalse(payload.has("dispatchBinding"));called.countDown();throw nl.tader.handoff.HumanChatFailure("chat_binding_changed",nl.tader.handoff.HumanDelivery.NOT_DISPATCHED)}
+  transport.send(snapshot,{fail("Accepted old queued authority")},{})
+  assertTrue(called.await(5,java.util.concurrent.TimeUnit.SECONDS));assertEquals("old",actual);assertEquals(0,accepted)
+ }
+
 }

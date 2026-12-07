@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from apk_signer import require_publisher
 
 root = Path(__file__).resolve().parents[2]
 publish = os.environ.get('PUBLISH') == 'true'
@@ -44,10 +45,8 @@ with tempfile.TemporaryDirectory(prefix='chat-signing-') as private:
         sdk = Path(env.get('ANDROID_HOME') or env.get('ANDROID_SDK_ROOT', ''))
         signer = sdk / 'build-tools/36.0.0/apksigner'
         report = subprocess.check_output([str(signer), 'verify', '--print-certs', str(apk)], text=True)
-        digests = re.findall(r'Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]+)', report)
         expected = '1e72cab42b58f76797cd3420da12958744fc6ea54f3cbd4894c8ed072913eec4'
-        if [digest.lower() for digest in digests] != [expected]:
-            raise SystemExit('Chat APK publisher certificate does not match the supported Core publisher')
+        require_publisher(report, expected)
     dist = root / 'dist'
     dist.mkdir(exist_ok=True)
     name = 'pocket-office-chat-' + version + '-' + flavor.lower() + '.apk'

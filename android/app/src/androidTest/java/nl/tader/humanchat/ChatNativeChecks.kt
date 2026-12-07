@@ -20,6 +20,15 @@ class ChatNativeChecks:Instrumentation() {
    runOnMainSync{activity.startActivityForResult(HumanChatProtocol.setupIntent(),7142)}
    result.putString("result","Consent required; Core consent surface opened");finish(-1,result);return
   }
+  if(phase in setOf("outbox-before-restart","outbox-after-restart")){
+   val queued="e4802918-cbaf-47f6-a6f1-b688ef705277";val uncertain="f460d11c-d5db-4ab7-9c3e-10700aba6a81"
+   ChatStore(ctx,"native-restart-outbox.sqlite").use{store->
+    if(phase=="outbox-before-restart"){store.put("restart-fixture","Synthetic restart","Fixture","human");store.queue("restart-fixture","Queued across process death",op=queued);store.queue("restart-fixture","Uncertain across process death",op=uncertain);store.state(uncertain,"uncertain")}
+    check(store.pending().single().getString("opId")==queued)
+    check(store.messages("restart-fixture").single{it.getString("id")==uncertain}.getString("state")=="uncertain")
+   }
+   result.putString("result","PASS: durable operation identity and uncertain exclusion across a fresh instrumentation process");finish(-1,result);return
+  }
   if(phase=="after-update"){ChatStore(ctx).use{check(it.draft("human-one")==("A new local draft" to 7));check(it.messages("human-one").isNotEmpty())};result.putString("result","PASS: independent Chat update retained its new draft, cursor and history while Core stayed fixed");finish(-1,result);return}
   val ready=java.util.concurrent.CountDownLatch(1);var setupError:String?=null
   nl.tader.chat.ChatTransport(ctx).bootstrap({ready.countDown()},{setupError=it;ready.countDown()})

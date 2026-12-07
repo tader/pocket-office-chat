@@ -12,7 +12,7 @@ import org.json.JSONObject
 import java.util.concurrent.Executors
 
 /** Human-only client. Credentials and all Office/Agent routes stay in Core. */
-class ChatTransport(context:Context) {
+class ChatTransport(context:Context,private val sendBroker:(Context,Operation,JSONObject,String)->JSONObject={ctx,op,args,binding->HumanChatProtocol.call(ctx,op,args,binding)}) {
  private val context=context.applicationContext
  private val prefs=this.context.getSharedPreferences("chat-server",0)
  private val main=Handler(Looper.getMainLooper())
@@ -56,7 +56,7 @@ class ChatTransport(context:Context) {
  data class SendFailure(val code:String,val delivery:HumanDelivery,val display:String){
   val permanent get()=delivery==HumanDelivery.REJECTED||delivery==HumanDelivery.NOT_DISPATCHED&&code in setOf("chat_target_not_in_recent_history","chat_thread_target_mismatch","chat_conversation_denied","chat_source_denied","chat_conversation_read_only","chat_source_unavailable","chat_access_revoked","chat_binding_changed","chat_setup_required","chat_invalid_request","chat_request_too_large","chat_missing_field","chat_unknown_field")
  }
- fun send(body:JSONObject,success:(JSONObject)->Unit,failure:(SendFailure)->Unit){val binding=activeBinding();worker.execute{try{val result=HumanChatProtocol.call(context,Operation.SEND,body,binding);main.post{dispatchSendResult(result,success,failure)}}catch(e:Exception){val known=e as? HumanChatFailure;val outcome=known?.delivery?:HumanDelivery.UNKNOWN;main.post{failure(SendFailure(known?.code?:"chat_connection_failed",outcome,message(e)))}}}}
+ fun send(body:JSONObject,success:(JSONObject)->Unit,failure:(SendFailure)->Unit){val binding=body.getString("dispatchBinding");val payload=JSONObject(body.toString()).apply{remove("dispatchBinding")};worker.execute{try{val result=sendBroker(context,Operation.SEND,payload,binding);main.post{dispatchSendResult(result,success,failure)}}catch(e:Exception){val known=e as? HumanChatFailure;val outcome=known?.delivery?:HumanDelivery.UNKNOWN;main.post{failure(SendFailure(known?.code?:"chat_connection_failed",outcome,message(e)))}}}}
  internal fun dispatchSendResult(value:JSONObject,success:(JSONObject)->Unit,failure:(SendFailure)->Unit){try{success(value)}catch(e:Exception){failure(SendFailure("chat_receipt_invalid",HumanDelivery.UNKNOWN,message(e)))}}
  fun receiveSourceState(binding:String,state:JSONObject)=synchronized(lock){check(activeBinding()==binding){"chat_binding_changed"};ChatStore(context).use{it.applySources(state.optJSONArray("sources")?:org.json.JSONArray())}}
  fun requestBound(expectedKey:String,path:String,body:JSONObject?,success:(JSONObject)->Unit,failure:(String)->Unit)=requestOn(worker,path,body,success,failure,expectedKey)
