@@ -20,8 +20,10 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
   EpocCommand("Nieuw gesprek",id="chat.new",shortcutKey=KeyEvent.KEYCODE_N,shortcutLabel="Ctrl+N"){newConversation()},
   EpocCommand("Exacte ontvanger / sessie…",id="chat.exact"){newConversation(exact=true)},
   EpocCommand("Gesprekken",id="chat.choose",group="Beeld",shortcutKey=KeyEvent.KEYCODE_K,shortcutLabel="Ctrl+K"){choose()},
+  EpocCommand("Ongelezen gesprekken",id="chat.choose.unread",group="Beeld",shortcutKey=KeyEvent.KEYCODE_K,shortcutShift=true,shortcutLabel="Ctrl+Shift+K"){chooseUnread()},
+  EpocCommand("Volgend ongelezen gesprek",id="chat.nextUnread",group="Beeld",shortcutKey=KeyEvent.KEYCODE_U,shortcutShift=true,shortcutLabel="Ctrl+Shift+U"){nextUnread()},
   EpocCommand("Gesprekstabel links",id="chat.table.split",group="Beeld",checkedNow={prefs.getBoolean("tableSplit",false)}){prefs.edit().putBoolean("tableSplit",!prefs.getBoolean("tableSplit",false)).apply();render()},
-  EpocCommand("Terug naar gesprek",id="chat.table.back",group="Beeld",shortcutLabel="Esc",enabledNow={tableOpen&&active.isNotEmpty()}){tableOpen=false;render();if(agentMode())agents?.requestFocus()else input.requestFocus()},
+  EpocCommand("Terug naar gesprek",id="chat.table.back",group="Beeld",shortcutLabel="Esc",enabledNow={tableOpen&&active.isNotEmpty()}){tableOpen=false;render();focusComposer()},
   EpocCommand("Oudere berichten laden",id="chat.older",group="Beeld",menuPath=listOf("Geschiedenis"),shortcutKey=KeyEvent.KEYCODE_PAGE_UP,shortcutLabel="Ctrl+PageUp",enabledNow={active.isNotEmpty()}){older()},
   EpocCommand("Stuur",id="chat.send",group="Bericht",shortcutKey=KeyEvent.KEYCODE_ENTER,shortcutLabel="Ctrl+Enter",enabledNow={if(agentMode())agents!!.menuCommands().first{it.id=="chat.send"}.enabledNow?.invoke()==true else current()?.let{it.enabled&&it.canSend}==true&&input.text.isNotBlank()}){send()},
   EpocCommand("Thread beantwoorden…",id="chat.reply",group="Bericht",enabledNow={!agentMode()&&current()?.let{it.contract&&it.canSend}==true}){reply()},
@@ -50,7 +52,12 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
  override fun menuCommands():List<EpocCommand>{val agentOn=agentMode();val agent=if(agentOn)agents!!.menuCommands()else emptyList();val overrides=agent.map{it.id}.toSet()
   val modal=if(agentOn)setOf("chat.search","chat.paste")else setOf("chat.interrupt").filter{current()?.kind!="agent"}.toSet()
   val base=baseCommands.filter{it.id !in overrides||it.id=="chat.choose"}.map{if(it.id in modal)it.copy(enabled=false)else it}+if(agentOn)emptyList()else listOf(activityPlaceholder.copy(enabled=false))
-  return base+agent.filterNot{it.id=="chat.choose"}+open.mapNotNull{id->store.conversation(id)?.let{c->EpocCommand(label(c),id="chat.tab.$id",group="Beeld",menuPath=listOf("Tabs","Open gesprekken"),checkedNow={active==id}){activate(id)}}}}
+  return base.map(::navigationCommand)+agent.filterNot{it.id=="chat.choose"}+open.mapNotNull{id->store.conversation(id)?.let{c->EpocCommand(label(c),id="chat.tab.$id",group="Beeld",menuPath=listOf("Tabs","Open gesprekken"),checkedNow={active==id}){activate(id)}}}}
+ private fun navigationCommand(command:EpocCommand)=when(command.id){
+  "chat.choose.unread"->command.copy(label=UiStyle.label("Unread conversations","Ongelezen gesprekken"))
+  "chat.nextUnread"->command.copy(label=UiStyle.label("Next unread conversation","Volgend ongelezen gesprek"))
+  else->command
+ }
  fun rightCommands()=listOf("chat.choose","chat.new","chat.search","chat.paste","chat.interrupt").map{id->baseCommands.first{it.id==id}.let{if(id=="chat.new")it.copy(label="Nieuw")else it}}+activityPlaceholder
  override fun statusText():CharSequence {if(agentMode())return agents!!.statusText();return listOfNotNull(directory.message.takeIf{it.isNotEmpty()},current()?.let{LiveUpdates.sourceStatus(it.connection)}?.takeIf{it.isNotEmpty()},lastError.takeIf{it.isNotEmpty()},if(reactionPending.any{it.first==active})Ui.text("Reactie versturen…")else if(reactionCapabilityChecking)Ui.text("Reactiemogelijkheden controleren…")else null,if(refreshing)Ui.text("Vernieuwen")else null).joinToString("\n")}
  private fun chooseCollection(){val choices=listOf("")+store.collections();EpocDialogBuilder(context).itemsUi({(listOf(Ui.text("Alle gesprekken"))+choices.drop(1)).toTypedArray()}){_,n->collection=choices[n];render()}.showUi()}
@@ -68,6 +75,14 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
  private fun unread(c:Conversation):Int {if(UnreadDatabaseBinding.isBlocked(context))return UNREAD_UNKNOWN;val human=unreadSnapshots.count(c.id,transport.activeBinding())?:UNREAD_UNKNOWN;val agent=if(c.kind=="agent")agentBadges[c.id]?:0 else 0;return if(agent == -2) agent else if(human!=0)human else agent}
  private fun markAgentRead(c:Conversation,displayed:Set<String>)=AgentUnreadMonitor.markRead(c,displayed)
 
+ private var navigationDirectory=emptyList<Conversation>()
+ private var navigationHistory=emptySet<String>()
+ private var navigationRecent=emptyMap<String,Long>()
+ private var navigationMetadataVersion:List<Any?>?=null
+ private fun navigationState(c:Conversation):ConversationReadState {
+  if(UnreadDatabaseBinding.isBlocked(context))return ConversationReadState(UNREAD_UNKNOWN,null)
+  return conversationReadState(unreadSnapshots.count(c.id,transport.activeBinding()),c.id in navigationHistory,c.kind=="agent",agentBadges[c.id],agentIdentities[c.id])
+ }
  private val open=mutableListOf<String>()
  private var active=""
  private var collection=""
@@ -146,7 +161,7 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
  private val sideScroll=ScrollView(context).apply{addView(sidebar)}
  private var tableOpen=false
  private var tableVersion:List<Any?>?=null
- private val table by lazy { ConversationTable(context){activate(it)} }
+ private val table by lazy { ConversationTable(context,open={activate(it)},nextUnread={nextUnread()}) }
  /** Hairline between the side tabs and the conversation; follows the side pane's visibility. */
  private val sideDivider=View(context).apply{UiStyle.watch(this,"chat-side-divider"){setBackgroundColor(UiStyle.current().border)}}
  private val centre=LinearLayout(context).apply{orientation=VERTICAL}
@@ -222,12 +237,13 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
  private fun persistDraft(){if(agentMode())return;if(active.isNotEmpty()&&!changing){val draft=Triple(scope(),input.text.toString(),input.selectionStart.coerceAtLeast(0));if(draft!=savedDraft||draft.first in failedDrafts){draftCache[draft.first]=draft.second to draft.third;savedDraft=draft;val version=(draftVersions[draft.first]?:0L)+1;draftVersions[draft.first]=version;storage.execute{try{store.saveDraft(draft.first,draft.second,draft.third);handler.post{if(draftVersions[draft.first]==version)failedDrafts.remove(draft.first)}}catch(e:Exception){handler.post{if(draftVersions[draft.first]==version){failedDrafts.add(draft.first);if(savedDraft==draft)savedDraft=null};host.error(e.message?:"Concept kon niet worden opgeslagen")}}}};if(renderedConversation==scope())prefs.edit().putInt("scroll:${scope()}",scroll.position()).putBoolean("follow:${scope()}",scroll.followsLatest()).apply()}}
  override fun onWindowFocusChanged(focused:Boolean){if(!focused){handler.removeCallbacks(saveDraft);persistDraft()};super.onWindowFocusChanged(focused);visibleInterest()}
  private var tableBackUp=false
- override fun dispatchKeyEvent(event:KeyEvent):Boolean {if(event.keyCode in listOf(KeyEvent.KEYCODE_ESCAPE,KeyEvent.KEYCODE_BACK)){if(event.action==KeyEvent.ACTION_DOWN&&tableOpen&&active.isNotEmpty()){tableOpen=false;tableBackUp=true;render();if(agentMode())agents?.requestFocus()else input.requestFocus();return true};if(event.action==KeyEvent.ACTION_UP&&tableBackUp){tableBackUp=false;return true}};return super.dispatchKeyEvent(event)}
+ override fun dispatchKeyEvent(event:KeyEvent):Boolean {if(event.keyCode in listOf(KeyEvent.KEYCODE_ESCAPE,KeyEvent.KEYCODE_BACK)){if(event.action==KeyEvent.ACTION_DOWN&&tableOpen&&active.isNotEmpty()){tableOpen=false;tableBackUp=true;render();focusComposer();return true};if(event.action==KeyEvent.ACTION_UP&&tableBackUp){tableBackUp=false;return true}};return super.dispatchKeyEvent(event)}
  override fun onWindowVisibilityChanged(visibility:Int){super.onWindowVisibilityChanged(visibility);if(isAttachedToWindow)visibleInterest()}
  override fun onVisibilityChanged(changedView:View,visibility:Int){super.onVisibilityChanged(changedView,visibility);if(isAttachedToWindow)visibleInterest()}
  private fun persistTabs(){prefs.edit().putString("tabs",JSONArray(open).toString()).putString("active",active).apply()}
  private fun loadDraft(){if(agentMode())return;changing=true;val(text,cursor)=draftCache.getOrPut(scope()){store.draft(scope())};input.setText(text);input.setSelection(cursor.coerceIn(0,text.length));savedDraft=Triple(scope(),text,input.selectionStart);changing=false}
- private fun activate(id:String){agents?.suspendWork();persistDraft();if(id !in open)open+=id;active=id;tableOpen=false;suppressRead="";thread="";replyTo="";loadDraft();query="";persistTabs();render();fetchMessages(id);input.requestFocus()}
+ private fun focusComposer(){if(agentMode())agents?.focusComposer()else input.requestFocus()}
+ private fun activate(id:String){agents?.suspendWork();persistDraft();if(id !in open)open+=id;active=id;tableOpen=false;suppressRead="";thread="";replyTo="";loadDraft();query="";persistTabs();render();fetchMessages(id);focusComposer()}
  fun closeTab(){agents?.suspendWork();persistDraft();val p=open.indexOf(active);open.remove(active);active=open.getOrNull(p.coerceAtMost(open.size-1))?:"";thread="";replyTo="";loadDraft();persistTabs();render()}
  private fun textButtonUi(source:String,action:()->Unit)=textButton(Ui.text(source),action).apply{textUi(source)}
  private fun textButton(text:String,action:()->Unit)=TextView(context).apply{
@@ -248,9 +264,18 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
   unreadSnapshots.refresh(transport.activeBinding())
   val oldScroll=if(renderedConversation==scope())scroll.position() else prefs.getInt("scroll:${scope()}",0)
   val follow=forceFollow||if(renderedConversation==scope())scroll.followsLatest() else prefs.getBoolean("follow:${scope()}",true)
-  val directory=store.conversations();val position=prefs.getString("position","top");val list=prefs.getBoolean("list",true)
+  val directory=store.conversations();navigationDirectory=directory;val position=prefs.getString("position","top");val list=prefs.getBoolean("list",true)
   val split=prefs.getBoolean("tableSplit",false)&&!tableOpen
-  if(tableOpen||split){if(table.parent==null)area.addView(table,0,LayoutParams(dp(280),-1));table.layoutParams=(table.layoutParams as LinearLayout.LayoutParams).apply{width=if(tableOpen)0 else dp(280);weight=if(tableOpen)1f else 0f};val version=listOf(directory,active,unreadSnapshots.version,agentBadgeRevision);if(version!=tableVersion){tableVersion=version;storage.execute{val recent=store.lastActivity();val known=store.knownHistory();handler.post{if(isAttachedToWindow&&tableVersion==version){table.update(directory,active,::unread,recent,known)}}}}}else if(area.childCount>0&&area.getChildAt(0) is ConversationTable)area.removeViewAt(0)
+  val needsRecent=tableOpen||split
+  val metadataVersion=listOf(directory,unreadSnapshots.version,needsRecent)
+  if(navigationMetadataVersion!=metadataVersion){
+   navigationMetadataVersion=metadataVersion
+   storage.execute{ChatStore(context.applicationContext).use{reader->
+    val known=reader.knownHistory();val recent=if(needsRecent)reader.lastActivity()else null
+    handler.post{if(isAttachedToWindow&&navigationMetadataVersion==metadataVersion){navigationHistory=known;if(recent!=null)navigationRecent=recent;tableVersion=null;render()}}
+   }}
+  }
+  if(tableOpen||split){if(table.parent==null)area.addView(table,0,LayoutParams(dp(280),-1));table.layoutParams=(table.layoutParams as LinearLayout.LayoutParams).apply{width=if(tableOpen)0 else dp(280);weight=if(tableOpen)1f else 0f};val version=listOf(directory,active,unreadSnapshots.version,agentBadgeRevision);if(version!=tableVersion){tableVersion=version;table.update(directory,active,::unread,navigationRecent,navigationHistory,::navigationState)}}else if(area.childCount>0&&area.getChildAt(0) is ConversationTable)area.removeViewAt(0)
   centre.visibility=if(tableOpen)GONE else VISIBLE;header.visibility=if(tableOpen)GONE else VISIBLE
   val nextHeader=listOf(directory,open.toList(),active,position,unreadSnapshots.version,agentBadgeRevision)
   if(nextHeader!=headerState){
@@ -373,7 +398,16 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
  /** Bijlage/Plak: the transport carries text only, so a clipboard item (text or a shared link/URI) is pasted at the cursor. */
  fun paste(){val text=clipboardText();if(text.isEmpty()||!input.isEnabled)return;val a=input.selectionStart.coerceAtLeast(0);val b=input.selectionEnd.coerceAtLeast(0);input.text.replace(minOf(a,b),maxOf(a,b),text);input.requestFocus()}
  fun search(){val field=EditText(context).apply{UiStyle.bindText(this);hintUi("Zoek tekst in geladen berichten");setText(query)};EpocDialogBuilder(context).titleUi("Zoeken in gesprek").setView(field).positiveUi("Zoek"){_,_->query=field.text.toString();render()}.neutralUi("Alles tonen"){_,_->query="";render()}.negativeUi("Annuleren",null).showUi()}
- fun choose(source:JSONObject?=null){if(source==null){tableOpen=true;render();table.focusList();directory.refresh();return};if(source.optString("transport")=="hermes-rest-v1"){agentView().openSource(source);return};if(picker?.dialog?.isShowing==true)return;choosingSource=source.getString("id");val choice=picker?:ConversationPicker(context,store.conversations(),{activate(it)},{choosingSource=null},{directory.refresh(force=true,sourceId=choosingSource)},{id->store.conversation(id)?.let{unread(it)}?:0}).also{picker=it};choice.update(store.conversations());choice.directoryStatus(directory.message);Ui.watch(choice.dialog.window!!.decorView,"directory-status"){choice.directoryStatus(directory.message)};choice.show(choosingSource,source.optString("label"));directory.refresh(sourceId=choosingSource)}
+ private fun showNavigator(mode:ConversationFilter){tableOpen=true;render();table.beginSearch(mode);directory.refresh()}
+ fun chooseUnread(){showNavigator(ConversationFilter.UNREAD)}
+ fun nextUnread(){
+  val rows=navigationDirectory
+  val next=nextUnreadConversation(rows,active,::navigationState)
+  if(next!=null){activate(next);return}
+  val checking=rows.any{navigationState(it).unread==null}
+  EpocNotifications.show(context,UiStyle.label(if(checking)"No other known unread conversations. Some read states are unknown." else "No other unread conversations.",if(checking)"Geen andere bekende ongelezen gesprekken. Sommige leesstatussen zijn onbekend." else "Geen andere ongelezen gesprekken."),key="chat-unread-navigation",app="Chat")
+ }
+ fun choose(source:JSONObject?=null){if(source==null){showNavigator(ConversationFilter.ALL);return};if(source.optString("transport")=="hermes-rest-v1"){agentView().openSource(source);return};if(picker?.dialog?.isShowing==true)return;choosingSource=source.getString("id");val choice=picker?:ConversationPicker(context,store.conversations(),{activate(it)},{choosingSource=null},{directory.refresh(force=true,sourceId=choosingSource)},{id->store.conversation(id)?.let{unread(it)}?:0}).also{picker=it};choice.update(store.conversations());choice.directoryStatus(directory.message);Ui.watch(choice.dialog.window!!.decorView,"directory-status"){choice.directoryStatus(directory.message)};choice.show(choosingSource,source.optString("label"));directory.refresh(sourceId=choosingSource)}
 
 
  private fun openRemote(c:JSONObject){store.put(c);activate(c.getString("id"))}
