@@ -20,6 +20,11 @@ class ChatNativeChecks:Instrumentation() {
    runOnMainSync{activity.startActivityForResult(HumanChatProtocol.setupIntent(),7142)}
    result.putString("result","Consent required; Core consent surface opened");finish(-1,result);return
   }
+  if(phase=="fault-seed"){
+   check(HumanChatProtocol.call(ctx,Operation.BOOTSTRAP).getString("server")=="http://127.0.0.1:18881")
+   ChatStore(ctx).use{store->check(store.conversation("human-one")!=null);store.queue("human-one","Native crash-window reply",reply="1",op="8f0fc3fa-24ef-428e-8255-c68b30a8da15");store.queue("human-one","Native later independent send",op="c5838391-9a75-41d9-b2a4-467c06c0e0b0")}
+   result.putString("result","Queued two fresh synthetic operations for the controlled receipt-window check");finish(-1,result);return
+  }
   if(phase in setOf("outbox-before-restart","outbox-after-restart")){
    val queued="e4802918-cbaf-47f6-a6f1-b688ef705277";val uncertain="f460d11c-d5db-4ab7-9c3e-10700aba6a81"
    if(phase=="outbox-before-restart")ctx.deleteDatabase("native-restart-outbox.sqlite")
