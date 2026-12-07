@@ -33,6 +33,64 @@ class AgentWorkspace(
  private var selectedRun=""
  private var snapshotVersion=0L
  private var displayedUnreadIdentities=emptySet<String>()
+ private data class ReadingPosition(val offset:Int,val first:Int,val top:Int,val follow:Boolean)
+ private val readingPositions=mutableMapOf<String,ReadingPosition>()
+ private val unreadVisits=mutableMapOf<String,Set<String>>()
+ private var unreadEvidence=""
+ private var unreadKnown=false
+ private var unreadForced=false
+ private var unreadPending:Set<String>?=null
+ private var unreadTarget=UnreadTarget(UnreadLocation.UNKNOWN)
+ private val unreadPages=mutableMapOf<String,MutableMap<Int,List<String>>>()
+ private var unreadDestinationOffset:Int?=null
+ private var followLatest=true
+ private var restoringPosition:ReadingPosition?=null
+ private var seekingFirst=false
+ private var historyLoading=false
+ private var historyFailed=false
+ private var requestedHistoryOffset:Int?=null
+ private var failedHistoryOffset:Int?=null
+ private var userScrolling=false
+ private var keyboardOrigin:Pair<Int,Int>?=null
+ private data class LatestLayout(val epoch:Long,val snapshot:Long)
+ private var latestAfterLayout:LatestLayout?=null
+ private fun unreadScope(conversation:Conversation)=sources.find{it.id==conversation.sourceId}?.scope(io.binding()).orEmpty()+"\u0000"+conversation.id
+ fun captureUnread(conversation:Conversation,pending:Set<String>?,forced:Boolean,known:Boolean,evidence:String){
+  val key=evidence+"\u0000"+unreadScope(conversation)
+  val captured=if(known&&pending!=null)unreadVisits[key].orEmpty().filter{it.startsWith("message:")}.toSet()+pending else null
+  val changed=unreadEvidence!=key||unreadKnown!=known||unreadForced!=forced||unreadPending!=captured
+  if(captured!=null)unreadVisits[key]=captured
+  unreadEvidence=key;unreadKnown=known;unreadForced=forced;unreadPending=captured
+  if(!known||forced){unreadTarget=UnreadTarget(if(forced&&known)UnreadLocation.FORCED else UnreadLocation.UNKNOWN);rows.setUnread(null)}
+  if(changed&&session==conversation.id)snapshot()
+ }
+
+ private fun saveReadingPosition(){if(activationTarget.isNotEmpty()&&session.isNotEmpty())readingPositions[activationTarget]=ReadingPosition(historyOffset,list.firstVisiblePosition,list.getChildAt(0)?.top?:0,followLatest)}
+ fun firstUnread(){
+  hideNavigationKeyboard();latestAfterLayout=null;userScrolling=false;keyboardOrigin=null
+  if(!unreadKnown||historyLoading)return
+  if(unreadTarget.location==UnreadLocation.UNKNOWN){AgentUnreadMonitor.scan();refreshManual();return}
+  if(historyFailed||lastError!=null&&unreadTarget.location==UnreadLocation.OUTSIDE){seekingFirst=true;followLatest=false;loadHistory(failedHistoryOffset?:historyOffset);return}
+  if(unreadTarget.location==UnreadLocation.READY){
+   val destination=unreadDestinationOffset
+   if(destination!=null&&destination!=historyOffset){followLatest=false;seekingFirst=true;loadHistory(destination);return}
+   val key="history:"+unreadTarget.id
+   val index=(0 until rows.count).firstOrNull{rows.getItem(it).key==key}?:return
+   followLatest=false;list.setSelectionFromTop(if(index>0&&rows.getItem(index-1).key=="unread-divider")index-1 else index,0);return
+  }
+  if(unreadTarget.location in setOf(UnreadLocation.OUTSIDE,UnreadLocation.RETRY,UnreadLocation.UNKNOWN)&&!historyLoading){
+   seekingFirst=true;followLatest=false
+   if(unreadTarget.location==UnreadLocation.RETRY)loadHistory(failedHistoryOffset?:historyOffset)else if(historyMore)older()else {seekingFirst=false;renderUnreadNavigation()}
+  }
+ }
+ private fun hideNavigationKeyboard(){(context.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)?.hideSoftInputFromWindow(windowToken,0)}
+ fun jumpLatest(){hideNavigationKeyboard();latestAfterLayout=null;userScrolling=false;keyboardOrigin=null;seekingFirst=false;followLatest=true;restoringPosition=null;loadHistory(0)}
+ private val unreadNavigation by lazy{UnreadNavigationView(context,{firstUnread()},{jumpLatest()})}
+ fun compactTyping(value:Boolean){unreadNavigation.visibility=if(value)GONE else VISIBLE}
+ private fun renderUnreadNavigation(){
+  val value=if(!unreadKnown)UnreadTarget(UnreadLocation.UNKNOWN)else if(historyLoading)UnreadTarget(UnreadLocation.LOADING)else if(historyFailed||lastError!=null&&unreadTarget.location==UnreadLocation.OUTSIDE)UnreadTarget(UnreadLocation.RETRY)else unreadTarget
+  unreadNavigation.bind(value,unreadKnown&&!historyLoading&&(historyMore||value.location==UnreadLocation.RETRY))
+ }
  private var epoch=0L
  private var changing=false
  private var draftLoaded=false
@@ -73,7 +131,34 @@ class AgentWorkspace(
  private val sendButton:Button=composer.sendButton
  private val controls=LinearLayout(context).apply{orientation=VERTICAL}
  private val rows:AgentRows=AgentRows(context){index->list.setSelection(index)}
- private val list:ListView=ListView(context).apply{adapter=rows;dividerHeight=0;setOnScrollListener(object:AbsListView.OnScrollListener{override fun onScrollStateChanged(view:AbsListView?,state:Int){rows.viewport()};override fun onScroll(view:AbsListView?,first:Int,visible:Int,total:Int){rows.viewport();if(total>0&&first+visible>=total)post{onReadPositionChanged()}}});setBackgroundColor(EpocTheme().paper)}
+ private val list:ListView=object:ListView(context){
+  override fun onLayout(changed:Boolean,l:Int,t:Int,r:Int,b:Int){
+   super.onLayout(changed,l,t,r,b)
+   val target=latestAfterLayout?:return
+   post{
+    if(latestAfterLayout!==target)return@post
+    latestAfterLayout=null
+    if(epoch==target.epoch&&snapshotVersion==target.snapshot&&followLatest&&historyOffset==0&&!historyLoading)setSelection(count-1)
+   }
+  }
+  override fun dispatchKeyEvent(event:KeyEvent):Boolean {
+   val navigation=event.action==KeyEvent.ACTION_DOWN&&event.keyCode in setOf(KeyEvent.KEYCODE_DPAD_UP,KeyEvent.KEYCODE_DPAD_DOWN,KeyEvent.KEYCODE_PAGE_UP,KeyEvent.KEYCODE_PAGE_DOWN,KeyEvent.KEYCODE_MOVE_HOME,KeyEvent.KEYCODE_MOVE_END)
+   if(navigation){latestAfterLayout=null;keyboardOrigin=firstVisiblePosition to (getChildAt(0)?.top?:0)}
+   return try{super.dispatchKeyEvent(event)}finally{keyboardOrigin=null}
+  }
+ }.apply{
+  adapter=rows;dividerHeight=0
+  setOnScrollListener(object:AbsListView.OnScrollListener{
+   override fun onScrollStateChanged(view:AbsListView?,state:Int){rows.viewport();userScrolling=state!=AbsListView.OnScrollListener.SCROLL_STATE_IDLE;if(userScrolling){restoringPosition=null;latestAfterLayout=null}}
+   override fun onScroll(view:AbsListView?,first:Int,visible:Int,total:Int){
+    rows.viewport()
+    val movedByKey=keyboardOrigin?.let{it!=(first to (view?.getChildAt(0)?.top?:0))}==true
+    if((userScrolling||movedByKey)&&restoringPosition==null&&(view?.childCount?:0)>0)followLatest=historyOffset==0&&total>0&&first+visible>=total
+    if(total>0&&first+visible>=total)post{onReadPositionChanged()}
+   }
+  });setBackgroundColor(EpocTheme().paper)
+ }
+
  private val renderTask=Runnable{snapshot()}
  private val saveDraft=Runnable{persistDraft(false)}
  private val poll=object:Runnable{override fun run(){if(visible()){refresh();main.postDelayed(this,5000)}}}
@@ -85,8 +170,8 @@ class AgentWorkspace(
  init{
   orientation=VERTICAL;visibility=GONE
   status.textSize=12f;status.setPadding(dp(10),dp(5),dp(10),dp(5));status.visibility=GONE;addView(status)
-  addView(ContentZoom(context,"Chat",list),LayoutParams(-1,0,1f));addView(controls)
-  input.apply{Ui.watch(this,"agent-hint"){hint=AgentUi.word(AgentWord.INPUT);contentDescription=hint};setOnKeyListener{_,key,e->if(key==KeyEvent.KEYCODE_ENTER&&!e.isShiftPressed){if(e.action==KeyEvent.ACTION_DOWN&&e.repeatCount==0)send();true}else false};addTextChangedListener(object:TextWatcher{override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){};override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){if(!changing){editing++;nextDraftRevision();renderStatus();main.removeCallbacks(saveDraft);main.postDelayed(saveDraft,200)}};override fun afterTextChanged(s:Editable?){} })}
+  addView(ContentZoom(context,"Chat",list),LayoutParams(-1,0,1f));addView(unreadNavigation,LayoutParams(-1,-2));addView(controls)
+  input.apply{imeOptions=imeOptions or android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI;Ui.watch(this,"agent-hint"){hint=AgentUi.word(AgentWord.INPUT);contentDescription=hint};setOnKeyListener{_,key,e->if(key==KeyEvent.KEYCODE_ENTER&&!e.isShiftPressed){if(e.action==KeyEvent.ACTION_DOWN&&e.repeatCount==0)send();true}else false};addTextChangedListener(object:TextWatcher{override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){};override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){if(!changing){editing++;nextDraftRevision();renderStatus();main.removeCallbacks(saveDraft);main.postDelayed(saveDraft,200)}};override fun afterTextChanged(s:Editable?){} })}
   addView(composer,LayoutParams(-1,-2).apply{setMargins(dp(6),dp(2),dp(6),dp(6))})
   Ui.watch(this,"agent-localization"){renderStatus();renderControls()}
   UiStyle.watch(this,"agent-theme"){setBackgroundColor(UiStyle.current().paper);status.setTextColor(UiStyle.current().ink);status.setBackgroundColor(UiStyle.current().surface);list.setBackgroundColor(UiStyle.current().paper)}
@@ -102,8 +187,8 @@ class AgentWorkspace(
    command("chat.sources",AgentWord.SOURCES,"Extra",enabled={io.configured()}){chooseSources()},
    command("chat.refresh",AgentWord.REFRESH,enabled={io.configured()}){refreshManual()},
    command("chat.send",AgentWord.SEND,"Bericht",enabled={canSend()&&input.text.isNotBlank()}){send()},
-   command("chat.older",AgentWord.OLDER,path=listOf("Geschiedenis"),enabled={session.isNotEmpty()&&historyMore}){older()},
-   command("chat.agent.newer",AgentWord.NEWER,path=listOf("Geschiedenis"),enabled={historyOffset>0}){historyOffset=(historyOffset-100).coerceAtLeast(0);loadHistory()},
+   command("chat.older",AgentWord.OLDER,path=listOf("Geschiedenis"),enabled={session.isNotEmpty()&&historyMore&&!historyLoading}){older()},
+   command("chat.agent.newer",AgentWord.NEWER,path=listOf("Geschiedenis"),enabled={historyOffset>0&&!historyLoading}){followLatest=false;loadHistory((historyOffset-100).coerceAtLeast(0))},
    command("chat.agent.runs",AgentWord.RUNS,path=listOf("Hermes"),enabled={session.isNotEmpty()}){runPicker(0)},
    command("chat.interrupt",AgentWord.STOP,"Bericht",enabled={protocol&&source?.canSend==true&&!authPaused&&selectedRun.isNotEmpty()}){interrupt()},
    command("chat.agent.receipts",AgentWord.RECEIPTS,path=listOf("Hermes"),enabled={source!=null}){receipts()}
@@ -118,7 +203,7 @@ class AgentWorkspace(
  fun handles(sourceId:String)=sources.any{it.id==sourceId}
  /** UI captures the latest editor; callers may await the returned storage fence off the UI thread. */
  fun flushDrafts():java.util.concurrent.Future<*> {persistDraft(true);return drafts.submit{}}
- fun suspendWork(){displayedUnreadIdentities=emptySet();rows.setActive(false);rows.dismissDetails();persistDraft(true);stopObservation();refreshCancel?.cancel();historyCancel?.cancel();refreshOwner=null;epoch++;activationTarget="";session="";draftLoaded=false;draftRevision=0;sendInFlight=false;admissionUncertain=false;currentControls=emptyList()}
+ fun suspendWork(){saveReadingPosition();displayedUnreadIdentities=emptySet();rows.setActive(false);rows.dismissDetails();persistDraft(true);stopObservation();cancelReads();epoch++;activationTarget="";session="";draftLoaded=false;draftRevision=0;sendInFlight=false;admissionUncertain=false;currentControls=emptyList()}
  fun refreshManual(){authPaused=false;observationPaused=false;retryAt=0;refreshNative=true;refreshSources();refresh()}
  fun refreshBinding(){rows.setActive(visible()&&!authPaused);refreshSources();if(visible())refresh()}
  fun refreshSources(){
@@ -135,8 +220,8 @@ class AgentWorkspace(
   val s=sources.find{it.id==conversation.sourceId}?:return
   val binding=server;val scope=s.scope(binding);val target="$scope/${conversation.id}"
   if(activationTarget==target){source=s;renderStatus();return}
-  persistDraft(true);stopObservation();cancelReads();epoch++;refreshOwner=null;sendInFlight=false
-  rows.setScope(target);source=s;activationTarget=target;session="";selectedRun="";selectedExplicit=false;historyOffset=0;historyMore=true;observationPaused=false;authPaused=false;lastError=null;currentControls=emptyList();claimedControls=emptySet();respondingControls.clear();controlCommands.clear();latestRun=null
+  saveReadingPosition();persistDraft(true);stopObservation();cancelReads();epoch++;refreshOwner=null;sendInFlight=false
+  rows.setScope(target);source=s;activationTarget=target;session="";selectedRun="";selectedExplicit=false;historyOffset=readingPositions[target]?.offset?:0;restoringPosition=readingPositions[target];followLatest=restoringPosition?.follow?:true;historyMore=true;historyLoading=false;historyFailed=false;requestedHistoryOffset=null;failedHistoryOffset=null;userScrolling=false;keyboardOrigin=null;seekingFirst=false;unreadTarget=UnreadTarget(UnreadLocation.UNKNOWN);observationPaused=false;authPaused=false;lastError=null;currentControls=emptyList();claimedControls=emptySet();respondingControls.clear();controlCommands.clear();latestRun=null
   draftLoaded=false;draftRevision=0;changing=true;input.setText("");changing=false;input.isEnabled=false;rows.update(emptyList());val g=epoch
   work.execute{
    val bound=store.bindSession(binding,conversation.id,scope)
@@ -150,7 +235,7 @@ class AgentWorkspace(
    }
   }
  }
- fun readingLatest(id:String)=session==id&&visible()&&hasWindowFocus()&&historyOffset==0&&rows.count>0&&list.lastVisiblePosition>=rows.count-1
+ fun readingLatest(id:String)=session==id&&visible()&&hasWindowFocus()&&historyOffset==0&&followLatest&&!seekingFirst&&!historyLoading&&rows.count>0&&list.lastVisiblePosition>=rows.count-1
  fun displayedIdentities()=displayedUnreadIdentities.toSet()
  private fun visible()=isAttachedToWindow&&isShown&&windowVisibility==VISIBLE&&LiveUpdates.active&&!LiveUpdates.authenticationBlocked&&(hasWindowFocus()||dialog?.isShowing==true)
  private fun visibilityChanged(){rows.setActive(visible()&&!authPaused);main.removeCallbacks(poll);if(visible()){main.post(poll)}else{stopObservation();cancelReads();persistDraft(true)}}
@@ -165,9 +250,14 @@ class AgentWorkspace(
   if(action.kind=="run.create"&&action.target==session){stopObservation();selectedRun=action.receipt?.optString("runId").orEmpty();selectedExplicit=true;val revision=action.draftRevision;if(revision==draftRevision){changing=true;input.setText("");changing=false}}
  }
  private fun stopObservation(){observation?.cancel();observation=null;observationRun="";observationGeneration=-1}
- private fun cancelReads(){refreshCancel?.cancel();historyCancel?.cancel();refreshOwner=null}
+ private fun cancelReads(){
+  refreshCancel?.cancel();historyCancel?.cancel();refreshOwner=null;historyCancel=null
+  if(historyLoading){failedHistoryOffset=requestedHistoryOffset;historyFailed=true;seekingFirst=false}
+  requestedHistoryOffset=null;historyLoading=false;renderUnreadNavigation()
+ }
  private fun laterSnapshot(){main.removeCallbacks(renderTask);main.postDelayed(renderTask,120)}
  private fun renderStatus(){
+  renderUnreadNavigation()
   Ui.watch(status,"agent-state"){
    val error=lastError
    val actionable=error!=null&&(error.status in listOf(401,403,409,507)||error.code in listOf("agent_session_binding_changed","agent_local_storage_error","agent_recovery_failed"))
@@ -201,10 +291,16 @@ class AgentWorkspace(
    val ev=run?.let{store.eventRows(scope,it.getString("id"))}.orEmpty();val page=store.history(scope,id,offset);val nextRows=AgentProjection.rows(page,listOfNotNull(run),if(run==null)emptyMap()else mapOf(run.getString("id") to ev));val unresolved=store.unresolved(scope,"run.create",id)
    val pending=(runs+listOfNotNull(run)).distinctBy{it.getString("id")}.flatMap{AgentControl.current(it,System.currentTimeMillis(),it.optLong("clientFetchedAt"))}
    val claimed=pending.filter{store.claimed(scope,it.identity)}.map{it.identity}.toSet()
-   main.post{if(epoch!=g||session!=id||snapshotVersion!=version)return@post;val follow=list.lastVisiblePosition>=rows.count-2;val first=list.firstVisiblePosition;val y=list.getChildAt(0)?.top?:0;rows.update(nextRows);displayedUnreadIdentities=agentUnreadIdentities(page,runs,System.currentTimeMillis());rows.setActive(visible()&&!authPaused&&source?.let{it.enabled&&it.canSend}==true);if(follow)list.setSelection(rows.count-1)else list.setSelectionFromTop(first,y);latestRun=run;selectedRun=run?.optString("id").orEmpty();runStates=(runs+listOfNotNull(run)).associateBy{it.getString("id")};admissionUncertain=unresolved;claimedControls=claimed;currentControls=pending;renderControls();renderStatus();list.post{onReadPositionChanged()};if(run!=null&&visible()&&!authPaused)observe(run)}
+   main.post{if(epoch!=g||session!=id||snapshotVersion!=version)return@post;val restore=restoringPosition;val follow=restore?.follow?:followLatest;val first=restore?.first?:list.firstVisiblePosition;val y=restore?.top?:list.getChildAt(0)?.top?:0
+    val ordered=nextRows.filter{it.role=="assistant"&&it.key.startsWith("history:")}.map{it.key.removePrefix("history:")}
+    val pages=unreadPages.getOrPut(unreadEvidence){mutableMapOf()};pages[offset]=ordered
+    val destination=agentUnreadDestination(if(unreadKnown)unreadPending else null,pages,unreadForced)
+    unreadDestinationOffset=destination.offset;unreadTarget=destination.target
+    val divider=unreadTarget.id?.takeIf{unreadDestinationOffset==offset}?.let{"history:$it"};rows.setUnread(divider)
+    rows.update(nextRows);displayedUnreadIdentities=agentUnreadIdentities(page,runs,System.currentTimeMillis());rows.setActive(visible()&&!authPaused&&source?.let{it.enabled&&it.canSend}==true);if(seekingFirst&&!historyLoading&&unreadTarget.location==UnreadLocation.READY){seekingFirst=false;firstUnread()}else if(seekingFirst&&!historyLoading){seekingFirst=false;list.setSelectionFromTop(first,y)}else if(follow&&offset==0){latestAfterLayout=LatestLayout(g,version);list.setSelection(rows.count-1)}else list.setSelectionFromTop(first,y);restoringPosition=null;latestRun=run;selectedRun=run?.optString("id").orEmpty();runStates=(runs+listOfNotNull(run)).associateBy{it.getString("id")};admissionUncertain=unresolved;claimedControls=claimed;currentControls=pending;renderControls();renderStatus();list.post{onReadPositionChanged()};if(run!=null&&visible()&&!authPaused)observe(run)}
   }catch(e:Exception){main.post{if(epoch==g){lastError=AgentFailure(code="agent_local_storage_error");renderStatus()}}}}
  }
- fun refresh(){val s=source?:return;if(!visible()||!protocol||session.isEmpty()||refreshOwner!=null||authPaused||System.currentTimeMillis()<retryAt||!io.configured())return;val owner=Any();val cancellation=AgentCancellation();refreshCancel=cancellation;refreshOwner=owner;val selected=selectedRun;val offset=historyOffset;val binding=server;val id=session;val g=epoch;val force=refreshNative;refreshNative=false;val explicitlySelected=selectedExplicit;val scope=s.scope(binding)
+ fun refresh(){val s=source?:return;if(!visible()||!protocol||session.isEmpty()||refreshOwner!=null||historyLoading||authPaused||System.currentTimeMillis()<retryAt||!io.configured())return;val owner=Any();val cancellation=AgentCancellation();refreshCancel=cancellation;refreshOwner=owner;val selected=selectedRun;val offset=historyOffset;val binding=server;val id=session;val g=epoch;val force=refreshNative;refreshNative=false;val explicitlySelected=selectedExplicit;val scope=s.scope(binding)
   work.execute{var failure:AgentFailure?=null;try{
    val v=io.request(binding,"/v1/agents/sessions/${agentSegment(id)}",cancel=cancellation);require(v.getString("id")==id);if(v.has("sourceId"))require(v.getString("sourceId")==s.id)
    if(cancellation.cancelled)return@execute
@@ -276,10 +372,32 @@ class AgentWorkspace(
    }finally{main.post{if(observation===cancellation){observation=null;observationRun="";observationGeneration=-1}}}
   }
  }
- fun older(){if(session.isEmpty()||!historyMore)return;historyOffset+=100;loadHistory()}
- private fun loadHistory(){if(!visible())return;historyCancel?.cancel();val cancellation=AgentCancellation();historyCancel=cancellation;val s=source?:return;val scope=s.scope(server);val binding=server;val id=session;val g=epoch;val offset=historyOffset
-  work.execute{try{val page=io.request(binding,"/v1/agents/sessions/${agentSegment(id)}/history?offset=$offset&limit=100",cancel=cancellation);store.putHistory(scope,id,page);main.post{if(epoch==g&&!cancellation.cancelled){historyMore=(page.optJSONObject("page")?.optJSONObject("pagination")?.optInt("returned",0)?:0)>=100;lastError=null;snapshot()}}}catch(e:Exception){main.post{if(epoch==g&&!cancellation.cancelled){lastError=e as?AgentFailure?:AgentFailure(code="agent_history_unavailable");snapshot()}}}}
+ fun older(){
+  if(session.isEmpty()||!historyMore||historyLoading)return
+  followLatest=false;loadHistory(historyOffset+100)
  }
+ private fun loadHistory(offset:Int=historyOffset){
+  if(!visible()||session.isEmpty())return
+  val s=source?:return;val scope=s.scope(server);val binding=server;val id=session;val g=epoch
+  historyCancel?.cancel();val cancellation=AgentCancellation();historyCancel=cancellation
+  requestedHistoryOffset=offset;historyLoading=true;renderUnreadNavigation()
+  work.execute{try{
+   val page=io.request(binding,"/v1/agents/sessions/${agentSegment(id)}/history?offset=$offset&limit=100",cancel=cancellation)
+   if(cancellation.cancelled)return@execute
+   store.putHistory(scope,id,page)
+   main.post{
+    if(epoch!=g||cancellation.cancelled||historyCancel!==cancellation)return@post
+    historyCancel=null;requestedHistoryOffset=null;failedHistoryOffset=null;historyLoading=false;historyFailed=false;historyOffset=offset
+    historyMore=(page.optJSONObject("page")?.optJSONObject("pagination")?.optInt("returned",0)?:0)>=100
+    lastError=null;snapshot()
+   }
+  }catch(e:Exception){main.post{
+   if(epoch!=g||cancellation.cancelled||historyCancel!==cancellation)return@post
+   historyCancel=null;requestedHistoryOffset=null;failedHistoryOffset=offset;historyLoading=false;historyFailed=true;seekingFirst=false
+   lastError=e as?AgentFailure?:AgentFailure(code="agent_history_unavailable");snapshot()
+  }}}
+ }
+
  private fun sourceRow(s:AgentSource,v:JSONObject)=JSONObject(v.toString()).put("sourceId",s.id).put("sourceLabel",s.label).put("connectionId",s.connection).put("kind","agent").put("enabled",s.enabled).put("canSend",s.canSend).put("contract",false)
  fun openSource(value:JSONObject){refreshSources();val s=AgentSource.parse(value)?:return;val binding=io.binding();if(server!=binding){persistDraft(true);stopObservation();cancelReads();server=binding;epoch++;session="";source=null};work.execute{store.putSource(binding,s);val cached=store.sources(binding);main.post{if(server==binding){sources=cached;onSourcesChanged();sessionPage(s,0)}}}}
  private fun chooseSources(){refreshSources();if(sources.isEmpty()){host.error(AgentUi.word(AgentWord.UNAVAILABLE));return};EpocDialogBuilder(context).titleUi{AgentUi.word(AgentWord.SOURCES)}.setItems(sources.map{"${it.label} · ${it.profile}"}.toTypedArray()){_,n->openSource(sources[n].raw)}.negativeUi("Annuleren",null).showUi()}

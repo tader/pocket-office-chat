@@ -96,6 +96,8 @@ class ChatThreadUiTest{
   val activity=Robolectric.buildActivity(EpocActivity::class.java).setup().visible().get()
   val store=ChatStore(activity);store.put("resume-read","Resume","Offline","human")
   store.receive("resume-read",JSONArray().put(JSONObject().put("id","r1").put("text","Hello").put("created",1)))
+  store.saveUnreadOwner(ChatStore.UnreadOwner(UnreadDatabaseBinding.key("")))
+  UnreadDatabaseBinding.read(activity,"",store)
   activity.getSharedPreferences("chat-ui",0).edit().putString("tabs",JSONArray().put("resume-read").toString()).putString("active","resume-read").commit()
   activity.open(ChatApp());val workspace=all(activity.window.decorView).first{it.javaClass.simpleName=="ChatWorkspace"}
   val busy=workspace.javaClass.getDeclaredField("metadataBusy").apply{isAccessible=true};busy.setBoolean(workspace,true)
