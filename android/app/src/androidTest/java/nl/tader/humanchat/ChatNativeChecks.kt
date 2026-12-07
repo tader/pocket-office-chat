@@ -34,6 +34,7 @@ class ChatNativeChecks:Instrumentation() {
   nl.tader.chat.ChatTransport(ctx).bootstrap({ready.countDown()},{setupError=it;ready.countDown()})
   check(ready.await(15,java.util.concurrent.TimeUnit.SECONDS)&&setupError==null){setupError?:"Bootstrap timed out"}
   val info=HumanChatProtocol.call(ctx,Operation.BOOTSTRAP);val binding=info.getString("binding")
+  check(info.getString("server")=="http://127.0.0.1:18881"){"Native write checks require the isolated synthetic server"}
   check(!info.toString().contains("synthetic-chat-fixture-token"))
   val sources=HumanChatProtocol.call(ctx,Operation.SOURCES,binding=binding).getJSONArray("sources")
   check(sources.length()==1&&sources.getJSONObject(0).getString("kind")=="human")

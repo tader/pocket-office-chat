@@ -37,4 +37,10 @@ class ChatBindingRecoveryTest {
   assertTrue(called.await(5,java.util.concurrent.TimeUnit.SECONDS));assertEquals("old",actual);assertEquals(0,accepted)
  }
 
+ @Test fun onlyPredispatchClientRefusalsArePermanent(){
+  val refusal=ChatTransport.SendFailure("server_http_400",nl.tader.handoff.HumanDelivery.NOT_DISPATCHED,"Refused");assertTrue(refusal.permanent)
+  assertFalse(refusal.copy(delivery=nl.tader.handoff.HumanDelivery.UNKNOWN).permanent)
+  assertFalse(refusal.copy(code="server_http_429").permanent)
+ }
+
 }
