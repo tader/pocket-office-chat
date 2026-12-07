@@ -428,12 +428,13 @@ class AgentWorkspace(
     var pause=false
     if(failure.status==409){
      try{
-      if(!supports(AgentCapability.HISTORY,s))throw AgentFailure(code="agent_recovery_failed")
+      if(!supports(AgentCapability.HISTORY,s)||!supports(AgentCapability.EVENTS,s))throw AgentFailure(code="agent_recovery_failed")
       val fresh=provider(s).read(io,binding,s,AgentQuery.Run(rid),cancellation);require(fresh.getString("id")==rid)
       if(!currentGeneration())return@execute
-      if(!supports(AgentCapability.HISTORY,s))throw AgentFailure(code="agent_recovery_failed")
+      if(!supports(AgentCapability.HISTORY,s)||!supports(AgentCapability.EVENTS,s))throw AgentFailure(code="agent_recovery_failed")
       val history=provider(s).read(io,binding,s,AgentQuery.History(id),cancellation)
       if(!currentGeneration())return@execute
+      if(!supports(AgentCapability.HISTORY,s)||!supports(AgentCapability.EVENTS,s))throw AgentFailure(code="agent_recovery_failed")
       val recovered=store.recover(scope,id,fresh,history,generation,failure.code in listOf("cursor_gap","cursor_ahead"))?:return@execute
       recoveredGeneration=recovered.optLong("clientGeneration")
       pause=recovered.optBoolean("clientRepeatedAck")||recovered.opt("clientGapAck") !is String

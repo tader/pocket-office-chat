@@ -43,4 +43,10 @@ class ChatBindingRecoveryTest {
   assertFalse(refusal.copy(code="server_http_429").permanent)
  }
 
+ @Test fun processLossAfterPossibleDispatchNeverRevalidatesAnAgedReplyAsANewQueuedSend(){
+  val name="possible-dispatch.sqlite";var sent="";var later=""
+  ChatStore(context,name).use{store->store.bindVerified("same",dataset,generation);binding("same");store.put("c","Conversation","Fixture","human");sent=store.queue("c","Possibly accepted reply","old-thread","old-parent");later=store.queue("c","Later independent send");assertTrue(store.reserveDispatch(sent,"same"));assertFalse(store.reserveDispatch(sent,"same"))}
+  ChatStore(context,name).use{store->store.recoverDispatches();assertEquals(later,store.pending().single().getString("opId"));assertEquals("uncertain",store.messages("c").single{it.getString("id")==sent}.getString("state"))}
+ }
+
 }

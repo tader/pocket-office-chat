@@ -22,10 +22,12 @@ class ChatNativeChecks:Instrumentation() {
   }
   if(phase in setOf("outbox-before-restart","outbox-after-restart")){
    val queued="e4802918-cbaf-47f6-a6f1-b688ef705277";val uncertain="f460d11c-d5db-4ab7-9c3e-10700aba6a81"
+   if(phase=="outbox-before-restart")ctx.deleteDatabase("native-restart-outbox.sqlite")
    ChatStore(ctx,"native-restart-outbox.sqlite").use{store->
-    if(phase=="outbox-before-restart"){store.put("restart-fixture","Synthetic restart","Fixture","human");store.queue("restart-fixture","Queued across process death",op=queued);store.queue("restart-fixture","Uncertain across process death",op=uncertain);store.state(uncertain,"uncertain")}
+    if(phase=="outbox-after-restart")store.recoverDispatches()
+    if(phase=="outbox-before-restart"){store.put("restart-fixture","Synthetic restart","Fixture","human");store.queue("restart-fixture","Queued across process death",op=queued);store.queue("restart-fixture","Uncertain across process death",op=uncertain);check(store.reserveDispatch(uncertain,ctx.getSharedPreferences("chat-server",0).getString("binding","").orEmpty()))}
     check(store.pending().single().getString("opId")==queued)
-    check(store.messages("restart-fixture").single{it.getString("id")==uncertain}.getString("state")=="uncertain")
+    check(store.messages("restart-fixture").single{it.getString("id")==uncertain}.getString("state")==if(phase=="outbox-before-restart")"sending"else"uncertain")
    }
    result.putString("result","PASS: durable operation identity and uncertain exclusion across a fresh instrumentation process");finish(-1,result);return
   }

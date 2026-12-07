@@ -71,6 +71,7 @@ class AgentRecoveryTest {
   val queries=CopyOnWriteArrayList<AgentQuery>()
   val capabilities=java.util.concurrent.atomic.AtomicReference(setOf(AgentCapability.SESSIONS,AgentCapability.HISTORY))
   val unsupported=java.util.concurrent.atomic.AtomicInteger()
+  val loseEvents=java.util.concurrent.atomic.AtomicBoolean(false)
   fun unsupportedCall():Nothing { unsupported.incrementAndGet();error("Unsupported adapter call") }
   val reader=object:AgentProvider {
    override val id="fixture-reader"
@@ -88,7 +89,7 @@ class AgentRecoveryTest {
     return when(query){
      is AgentQuery.Session->JSONObject().put("id",query.id).put("sourceId",source.id)
      is AgentQuery.History->JSONObject().put("sessionId",query.session).put("page",JSONObject().put("data",JSONArray()))
-     is AgentQuery.Events->JSONObject().put("gap",true).put("gapAck","fixture-gap")
+     is AgentQuery.Events->{if(loseEvents.get())capabilities.set(setOf(AgentCapability.HISTORY));JSONObject().put("gap",true).put("gapAck","fixture-gap")}
      is AgentQuery.Run->run(query.id).also { capabilities.set(setOf(AgentCapability.EVENTS)) }
      else->unsupportedCall()
     }
@@ -136,6 +137,12 @@ class AgentRecoveryTest {
   assertTrue(store.run(secondScope,"r")!!.optBoolean("clientGap"))
   assertTrue(store.run(secondScope,"r")!!.isNull("clientGapAck"))
 
+  set("observationPaused",false);set("retryAt",0L)
+  loseEvents.set(true);capabilities.set(setOf(AgentCapability.EVENTS,AgentCapability.HISTORY))
+  store.putRun(secondScope,c.id,run("inverse").put("status","running").put("streamState","observing"));set("selectedRun","inverse")
+  val beforeInverse=queries.size;call("snapshot");drainStreams()
+  val inverse=queries.drop(beforeInverse);assertTrue(inverse.any{it is AgentQuery.Events});assertFalse(inverse.any{it is AgentQuery.Run});assertFalse(inverse.any{it is AgentQuery.History})
+  assertTrue(store.run(secondScope,"inverse")!!.optBoolean("clientGap"));assertTrue(store.run(secondScope,"inverse")!!.isNull("clientGapAck"))
   val monitor = AgentUnreadMonitor
   AgentStore(activity).use { shared ->
    shared.putSource(io.binding(),second)

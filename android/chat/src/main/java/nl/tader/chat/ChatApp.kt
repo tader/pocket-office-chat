@@ -444,7 +444,7 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
  private fun send(){;val c=current()?:return;if(!c.enabled||!c.canSend){host.error("Versturen is niet toegestaan voor deze bron.");return};val text=input.text.toString();if(text.isBlank())return;handler.removeCallbacks(saveDraft);val conversation=c.id;val selectedThread=thread;val selectedReply=replyTo;val dispatchBinding=transport.activeBinding();val key=scope();val op=java.util.UUID.randomUUID().toString();val row=JSONObject().put("id",op).put("text",text).put("state","queued").put("isOwn",true).put("created",System.currentTimeMillis());localMessages.getOrPut(key){mutableListOf()}.add(row);changing=true;input.setText("");changing=false;draftCache[key]="" to 0;savedDraft=Triple(key,"",0);render(forceFollow=true);storage.execute{try{store.queue(conversation,text,selectedThread,selectedReply,op,dispatchBinding);handler.post{localMessages[key]?.remove(row);if(isAttachedToWindow){render();flush()}}}catch(e:Exception){handler.post{localMessages[key]?.remove(row);val previous=if(scope()==key)input.text.toString() else draftCache[key]?.first.orEmpty();if(previous.isEmpty()){draftCache[key]=text to text.length;if(scope()==key&&input.text.isEmpty()){changing=true;input.setText(text);input.setSelection(text.length);changing=false;savedDraft=null;persistDraft()}else{storage.execute{try{store.saveDraft(key,text,text.length)}catch(failure:Exception){handler.post{host.error(failure.message?:"Concept kon niet worden opgeslagen")}}}}}else{val failed=JSONObject().put("id",op).put("text",text).put("state","rejected").put("uiStatus","local_save_failed").put("isOwn",true).put("created",row.optLong("created"));localMessages.getOrPut(key){mutableListOf()}.add(failed);storage.execute{try{store.saveFailed(conversation,text,selectedThread,selectedReply,op,row.optLong("created"));handler.post{localMessages[key]?.remove(failed);if(isAttachedToWindow)render()}}catch(_:Exception){/* Keep the selectable text visible while storage is unavailable. */}}};if(isAttachedToWindow)render();host.error(e.message?:"Bericht kon niet lokaal worden opgeslagen")}}}}
  private fun recordReceipt(id:String,status:String,remote:String?){inFlight.add(id);pendingReceipts[id]=PendingReceipt(status,remote);persistReceipt(id)}
  private fun persistReceipt(id:String){val receipt=pendingReceipts[id]?:return;if(!receiptWrites.add(id))return
-  storage.execute{try{store.state(id,receipt.status,receipt.remote,receipt.code);handler.post{receiptWrites.remove(id);if(pendingReceipts[id]===receipt){pendingReceipts.remove(id);receiptErrors.remove(id);inFlight.remove(id);sendFailures=0;retryAt=0;if(isAttachedToWindow)render();flush()}}}catch(e:Exception){handler.post{receiptWrites.remove(id);lastError=e.message?:"Lokale opslag";if(receiptErrors.add(id))host.error(lastError)}}}
+  storage.execute{try{store.state(id,receipt.status,receipt.remote,receipt.code);handler.post{receiptWrites.remove(id);if(pendingReceipts[id]===receipt){pendingReceipts.remove(id);receiptErrors.remove(id);inFlight.remove(id);if(receipt.status!="queued"){sendFailures=0;retryAt=0};if(isAttachedToWindow)render();flush()}}}catch(e:Exception){handler.post{receiptWrites.remove(id);lastError=e.message?:"Lokale opslag";if(receiptErrors.add(id))host.error(lastError)}}}
  }
  private fun canFlush()=isAttachedToWindow&&LiveUpdates.active&&LiveUpdates.ready&&transport.configured()&&SystemClock.uptimeMillis()>=retryAt
  private fun flush(){
@@ -456,6 +456,11 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
    outboxLoading=false;if(!canFlush()||binding!=transport.activeBinding()||inFlight.isNotEmpty()||message==null)return@post
    val conversation=store.conversation(message.optString("conversationId"));if(conversation!=null&&(!conversation.enabled||!LiveUpdates.canRead(conversation.connection)))return@post
    val id=message.getString("opId");inFlight.add(id)
+   storage.execute{try{val reserved=store.reserveDispatch(id,message.getString("dispatchBinding"));handler.post{if(reserved)dispatchReserved(message)else{inFlight.remove(id);flush()}}}catch(e:Exception){handler.post{inFlight.remove(id);lastError=e.message?:"Local storage";host.error(lastError)}}}
+
+  }}catch(e:Exception){handler.post{outboxLoading=false;lastError=e.message?:"Lokale opslag";host.error(lastError)}}}
+ }
+ private fun dispatchReserved(message:JSONObject){val id=message.getString("opId")
    transport.send(message,{response->
     require(response.optString("opId")==id){"Verzendbewijs hoort bij een ander bericht"}
     val status=response.getString("status");require(status in listOf("accepted","uncertain","rejected")){"Onbekende verzendstatus"}
@@ -463,11 +468,11 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
    },{
     if(it.permanent||it.delivery==nl.tader.handoff.HumanDelivery.UNKNOWN){
      inFlight.add(id);pendingReceipts[id]=PendingReceipt(if(it.delivery==nl.tader.handoff.HumanDelivery.UNKNOWN)"uncertain"else"rejected",null,it.code);persistReceipt(id)
-    }else{inFlight.remove(id);sendFailures=(sendFailures+1).coerceAtMost(4);retryAt=SystemClock.uptimeMillis()+(5000L shl sendFailures)}
+    }else{sendFailures=(sendFailures+1).coerceAtMost(4);retryAt=SystemClock.uptimeMillis()+(5000L shl sendFailures);recordReceipt(id,"queued",null)}
     lastError=it.display
    })
-  }}catch(e:Exception){handler.post{outboxLoading=false;lastError=e.message?:"Lokale opslag";host.error(lastError)}}}
  }
+
  override fun refreshFromLive(resource:String,connection:String?){visibleInterest();if(connection!=null&&current()?.connection!=connection)return;if(resource=="chat"&&connection!=null){if(active.isNotEmpty())fetchMessages(active);flush();return};refreshFromLive(resource)}
  private var previouslyAllowed=false
  override fun refreshFromLive(resource:String){visibleInterest();if(resource=="source")directory.invalidate();val c=current();val allowed=c!=null&&LiveUpdates.canRead(c.connection);val becameReadable=allowed&&!previouslyAllowed;if(becameReadable)readAfter.remove(store.scope(c!!.id,thread));previouslyAllowed=allowed;if(resource=="connection"){render();directory.refresh();if(becameReadable&&c!=null)fetchMessages(c.id);return};if(resource=="manual"){if(c?.contract!=true)refresh(false);return};if(resource=="activity"){handler.removeCallbacks(poll);if(LiveUpdates.active&&isAttachedToWindow)handler.postDelayed(poll,15000)};if(resource in listOf("all","chat","source","activity")&&LiveUpdates.active&&isAttachedToWindow)refresh(false)}
