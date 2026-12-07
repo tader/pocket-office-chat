@@ -30,7 +30,7 @@ class ChatStoreMigrationTest {
    db.version=6
   }
   try { ChatStore(context,name).use { store ->
-   assertEquals(10,store.readableDatabase.version)
+   assertEquals(11,store.readableDatabase.version)
    val rows=store.messages("conversation")
    assertEquals(2,rows.size)
    assertEquals("[Bericht verwijderd]",rows[0].getString("text"))

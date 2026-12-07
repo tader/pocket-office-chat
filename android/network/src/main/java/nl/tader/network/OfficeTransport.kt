@@ -60,16 +60,18 @@ class OfficeTransport(context:Context){
   val normalized=url.trim().trimEnd('/');try{val parsed=URL(normalized);require((parsed.protocol=="https"||parsed.protocol=="http"&&parsed.host in listOf("localhost","127.0.0.1"))&&parsed.userInfo==null&&parsed.query==null&&parsed.ref==null){"Gebruik een geldige HTTPS-server"};if(normalized==this.url()&&token.isBlank()){request("/v1/capabilities",null,success,failure);return};require(token.isNotBlank()){"Vul het apparaattoken in"}}catch(e:Exception){failure(e.message?:"Ongeldige server");return}
   worker.execute{try{val c=URL(normalized+"/v1/capabilities").openConnection()as HttpURLConnection;try{c.instanceFollowRedirects=false;c.connectTimeout=10000;c.readTimeout=15000;c.setRequestProperty("Authorization","Bearer $token");check(c.responseCode==200){"Serverfout ${c.responseCode}"};val result=JSONObject(c.inputStream.bufferedReader().use{it.readText()});main.post{success(result)}}finally{c.disconnect()}}catch(e:Exception){main.post{failure(e.message?:"Verbinding mislukt")}}}
  }
+ fun <T> withBindingKey(expected:String,action:()->T):T=synchronized(settingsLock){check(bindingKey()==expected){"chat_binding_changed"};action()}
  /** Blocking, bounded IO for a Core-owned IPC worker. Never call on the UI thread. */
- fun exchangeBound(expectedKey:String,path:String,body:JSONObject?=null):JSONObject {
+ fun exchangeBound(expectedKey:String,path:String,body:JSONObject?=null,admit:()->Unit={},headers:Map<String,String> = emptyMap()):JSONObject {
   require(android.os.Looper.myLooper()!=android.os.Looper.getMainLooper())
   val snapshot=synchronized(settingsLock){check(bindingKey()==expectedKey){"server_changed"};settings()}
   val pair=credentials(snapshot)?:error("server_not_configured")
   val c=URL(pair.first+path).openConnection() as HttpURLConnection
   try {
    c.instanceFollowRedirects=false;c.connectTimeout=10000;c.readTimeout=30000
-   c.setRequestProperty("Authorization","Bearer ${pair.second}")
-   if(body!=null){c.requestMethod="POST";c.doOutput=true;c.setRequestProperty("Content-Type","application/json");c.outputStream.use{it.write(body.toString().toByteArray(Charsets.UTF_8))}}
+   c.setRequestProperty("Authorization","Bearer ${pair.second}");headers.forEach{(name,value)->c.setRequestProperty(name,value)}
+   if(body!=null){c.requestMethod="POST";c.doOutput=true;c.setRequestProperty("Content-Type","application/json");admit();c.outputStream.use{it.write(body.toString().toByteArray(Charsets.UTF_8))}}
+   if(body==null)admit()
    check(c.responseCode in 200..299){"server_http_${c.responseCode}"}
    val bytes=c.inputStream.use{input->val out=java.io.ByteArrayOutputStream();val buffer=ByteArray(8192);while(true){val n=input.read(buffer);if(n<0)break;check(out.size()+n<=384*1024){"server_reply_too_large"};out.write(buffer,0,n)};out.toByteArray()}
    check(bindingKey()==expectedKey){"server_changed"}

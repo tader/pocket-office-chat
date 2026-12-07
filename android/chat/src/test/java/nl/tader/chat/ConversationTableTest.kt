@@ -89,4 +89,19 @@ class ConversationTableTest {
   activity.finish()
  }
 
+ @Test fun returnToListKeepsQuerySourceReadFilterAndKeyboardPosition(){
+  val activity=Robolectric.buildActivity(EpocActivity::class.java).setup().visible().get();Ui.setLanguage(activity,"en")
+  var opened="";val table=ConversationTable(activity){opened=it};activity.setContentView(table)
+  val rows=listOf(Conversation("a","Alpha","Signal","human",false,""),Conversation("b","Beta","Mail","human",false,""))
+  table.update(rows,"",{1},emptyMap(),setOf("a","b"));table.beginSearch(ConversationFilter.UNREAD);shadowOf(Looper.getMainLooper()).idle()
+  val search=all(table).first{it.tag=="chat.table.search"} as EditText
+  val source=all(table).first{it.tag=="chat.table.source"} as Spinner
+  source.setSelection(2);search.setText("Alpha");search.setSelection(2);shadowOf(Looper.getMainLooper()).idle()
+  val list=all(table).filterIsInstance<ListView>().single();list.performItemClick(null,0,list.getItemIdAtPosition(0));assertEquals("a",opened)
+  table.restoreNavigation();shadowOf(Looper.getMainLooper()).idle()
+  assertEquals("Alpha",search.text.toString());assertEquals(2,source.selectedItemPosition);assertEquals(2,search.selectionStart);assertEquals(1,list.count);assertTrue(search.hasFocus())
+  table.update(rows,"a",{0},emptyMap(),setOf("a","b"));shadowOf(Looper.getMainLooper()).idle();assertEquals(0,list.count)
+  activity.finish()
+ }
+
 }

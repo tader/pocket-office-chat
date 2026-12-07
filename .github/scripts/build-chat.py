@@ -40,6 +40,14 @@ with tempfile.TemporaryDirectory(prefix='chat-signing-') as private:
     apk = root / ('android/app/build/outputs/apk/' + flavor.lower() + '/app-' + flavor.lower() + '.apk')
     if not apk.is_file():
         raise SystemExit('Expected an installable APK')
+    if publish:
+        sdk = Path(env.get('ANDROID_HOME') or env.get('ANDROID_SDK_ROOT', ''))
+        signer = sdk / 'build-tools/36.0.0/apksigner'
+        report = subprocess.check_output([str(signer), 'verify', '--print-certs', str(apk)], text=True)
+        digests = re.findall(r'Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]+)', report)
+        expected = '1e72cab42b58f76797cd3420da12958744fc6ea54f3cbd4894c8ed072913eec4'
+        if [digest.lower() for digest in digests] != [expected]:
+            raise SystemExit('Chat APK publisher certificate does not match the supported Core publisher')
     dist = root / 'dist'
     dist.mkdir(exist_ok=True)
     name = 'pocket-office-chat-' + version + '-' + flavor.lower() + '.apk'

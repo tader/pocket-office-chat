@@ -19,7 +19,9 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
  private val baseCommands:List<EpocCommand> by lazy {listOf(
   EpocCommand("Nieuw gesprek",id="chat.new",shortcutKey=KeyEvent.KEYCODE_N,shortcutLabel="Ctrl+N"){newConversation()},
   EpocCommand("Exacte ontvanger…",id="chat.exact"){newConversation(exact=true)},
-  EpocCommand("Gesprekken",id="chat.choose",group="Beeld",shortcutKey=KeyEvent.KEYCODE_K,shortcutLabel="Ctrl+K"){choose()},
+  EpocCommand("Gesprekken",id="chat.choose",group="Beeld"){choose()},
+  EpocCommand("Zoek gesprekken",id="chat.conversations.search",group="Beeld",shortcutKey=KeyEvent.KEYCODE_K,shortcutLabel="Ctrl+K"){showNavigator(ConversationFilter.ALL,true)},
+  EpocCommand("Gesprekken",id="chat.back.list",group="Beeld",enabledNow={!tableOpen&&active.isNotEmpty()}){choose()},
   EpocCommand("Ongelezen gesprekken",id="chat.choose.unread",group="Beeld",shortcutKey=KeyEvent.KEYCODE_K,shortcutShift=true,shortcutLabel="Ctrl+Shift+K"){chooseUnread()},
   EpocCommand("Volgend ongelezen gesprek",id="chat.nextUnread",group="Beeld",shortcutKey=KeyEvent.KEYCODE_U,shortcutShift=true,shortcutLabel="Ctrl+Shift+U"){nextUnread()},
   EpocCommand("Eerste ongelezen",id="chat.firstUnread",group="Beeld",shortcutKey=KeyEvent.KEYCODE_U,shortcutLabel="Ctrl+U",enabledNow={active.isNotEmpty()}){firstUnread()},
@@ -56,7 +58,7 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
   else->command
  }
  fun rightCommands()=listOf("chat.choose","chat.new","chat.search","chat.paste").map{id->baseCommands.first{it.id==id}.let{if(id=="chat.new")it.copy(label="Nieuw")else it}}
- override fun statusText():CharSequence {return listOfNotNull(directory.message.takeIf{it.isNotEmpty()},current()?.let{LiveUpdates.sourceStatus(it.connection)}?.takeIf{it.isNotEmpty()},lastError.takeIf{it.isNotEmpty()},if(reactionPending.any{it.first==active})Ui.text("Reactie versturen…")else if(reactionCapabilityChecking)Ui.text("Reactiemogelijkheden controleren…")else null,if(refreshing)Ui.text("Vernieuwen")else null).joinToString("\n")}
+ override fun statusText():CharSequence {return listOfNotNull(ChatConnection.error,directory.message.takeIf{it.isNotEmpty()},current()?.let{LiveUpdates.sourceStatus(it.connection)}?.takeIf{it.isNotEmpty()},lastError.takeIf{it.isNotEmpty()},if(reactionPending.any{it.first==active})Ui.text("Reactie versturen…")else if(reactionCapabilityChecking)Ui.text("Reactiemogelijkheden controleren…")else null,if(refreshing)Ui.text("Vernieuwen")else null).joinToString("\n")}
  private fun chooseCollection(){val choices=listOf("")+store.collections();EpocDialogBuilder(context).itemsUi({(listOf(Ui.text("Alle gesprekken"))+choices.drop(1)).toTypedArray()}){_,n->collection=choices[n];render()}.showUi()}
  private val store=ChatStore(context)
  private val reactionPending=mutableSetOf<Pair<String,String>>()
@@ -176,7 +178,7 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
  private var changing=false
  private var query=""
  private val inFlight=mutableSetOf<String>()
- private data class PendingReceipt(val status:String,val remote:String?)
+ private data class PendingReceipt(val status:String,val remote:String?,val code:String="")
  private val pendingReceipts=mutableMapOf<String,PendingReceipt>()
  private val receiptWrites=mutableSetOf<String>()
  private val receiptErrors=mutableSetOf<String>()
@@ -315,7 +317,7 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
  private fun persistDraft(){saveThread();if(active.isNotEmpty()&&!changing){val draft=Triple(scope(),input.text.toString(),input.selectionStart.coerceAtLeast(0));if(draft!=savedDraft||draft.first in failedDrafts){draftCache[draft.first]=draft.second to draft.third;savedDraft=draft;val version=(draftVersions[draft.first]?:0L)+1;draftVersions[draft.first]=version;storage.execute{try{store.saveDraft(draft.first,draft.second,draft.third);handler.post{if(draftVersions[draft.first]==version)failedDrafts.remove(draft.first)}}catch(e:Exception){handler.post{if(draftVersions[draft.first]==version){failedDrafts.add(draft.first);if(savedDraft==draft)savedDraft=null};host.error(e.message?:"Concept kon niet worden opgeslagen")}}}};if(renderedConversation==scope())prefs.edit().putInt("scroll:${scope()}",scroll.position()).putBoolean("follow:${scope()}",scroll.followsLatest()).apply()}}
  override fun onWindowFocusChanged(focused:Boolean){if(!focused){handler.removeCallbacks(saveDraft);persistDraft()};super.onWindowFocusChanged(focused);visibleInterest()}
  private var tableBackUp=false
- override fun dispatchKeyEvent(event:KeyEvent):Boolean {if(event.keyCode in listOf(KeyEvent.KEYCODE_ESCAPE,KeyEvent.KEYCODE_BACK)){if(event.action==KeyEvent.ACTION_DOWN&&(tableOpen||sidebarSearch.hasFocus())&&active.isNotEmpty()){tableOpen=false;tableBackUp=true;render();focusComposer();return true};if(event.action==KeyEvent.ACTION_UP&&tableBackUp){tableBackUp=false;return true}};return super.dispatchKeyEvent(event)}
+ override fun dispatchKeyEvent(event:KeyEvent):Boolean {if(event.keyCode==KeyEvent.KEYCODE_ESCAPE){if(event.action==KeyEvent.ACTION_DOWN&&(tableOpen||sidebarSearch.hasFocus())&&active.isNotEmpty()){tableOpen=false;tableBackUp=true;render();focusComposer();return true};if(event.action==KeyEvent.ACTION_UP&&tableBackUp){tableBackUp=false;return true}};return super.dispatchKeyEvent(event)}
  override fun onWindowVisibilityChanged(visibility:Int){super.onWindowVisibilityChanged(visibility);if(isAttachedToWindow)visibleInterest()}
  override fun onVisibilityChanged(changedView:View,visibility:Int){super.onVisibilityChanged(changedView,visibility);if(isAttachedToWindow)visibleInterest()}
  private fun restoreThread(){
@@ -372,7 +374,8 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
   };ancestor=ancestor.parent}
  }
  private fun render(forceFollow:Boolean=false){
-  setupBanner.visibility=if(transport.configured())GONE else VISIBLE
+  setupBanner.text=ChatConnection.error?.let{it+"\n"+UiStyle.label("Open Chat setup…","Chat instellen openen…")}?:UiStyle.label("Connect Chat through Pocket Office Core…","Chat verbinden via Pocket Office Core…")
+  setupBanner.visibility=if(transport.configured()&&ChatConnection.error==null)GONE else VISIBLE
   updateNavigationChrome()
   unreadSnapshots.refresh(transport.activeBinding())
   val oldScroll=if(renderedConversation==scope())scroll.position() else prefs.getInt("scroll:${scope()}",0)
@@ -438,10 +441,10 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
   val available=true;if(toolbarAvailable!=available){toolbarAvailable=available;var ancestor:android.view.ViewParent?=header.parent;while(ancestor!=null){if(ancestor is EpocShell){ancestor.update();break};ancestor=ancestor.parent}}
   NativeToolbar.refresh(header);activeTabViews.forEach{(id,view)->navigationById[id]?.let{c->(view as?TextView)?.apply{text=listLabel(c);contentDescription=conversationStateDescription(label(c),navigationState(c))}}};composer.refresh();visibleInterest()
  }
- private fun send(){;val c=current()?:return;if(!c.enabled||!c.canSend){host.error("Versturen is niet toegestaan voor deze bron.");return};val text=input.text.toString();if(text.isBlank())return;handler.removeCallbacks(saveDraft);val conversation=c.id;val selectedThread=thread;val selectedReply=replyTo;val key=scope();val op=java.util.UUID.randomUUID().toString();val row=JSONObject().put("id",op).put("text",text).put("state","queued").put("isOwn",true).put("created",System.currentTimeMillis());localMessages.getOrPut(key){mutableListOf()}.add(row);changing=true;input.setText("");changing=false;draftCache[key]="" to 0;savedDraft=Triple(key,"",0);render(forceFollow=true);storage.execute{try{store.queue(conversation,text,selectedThread,selectedReply,op);handler.post{localMessages[key]?.remove(row);if(isAttachedToWindow){render();flush()}}}catch(e:Exception){handler.post{localMessages[key]?.remove(row);val previous=if(scope()==key)input.text.toString() else draftCache[key]?.first.orEmpty();if(previous.isEmpty()){draftCache[key]=text to text.length;if(scope()==key&&input.text.isEmpty()){changing=true;input.setText(text);input.setSelection(text.length);changing=false;savedDraft=null;persistDraft()}else{storage.execute{try{store.saveDraft(key,text,text.length)}catch(failure:Exception){handler.post{host.error(failure.message?:"Concept kon niet worden opgeslagen")}}}}}else{val failed=JSONObject().put("id",op).put("text",text).put("state","rejected").put("uiStatus","local_save_failed").put("isOwn",true).put("created",row.optLong("created"));localMessages.getOrPut(key){mutableListOf()}.add(failed);storage.execute{try{store.saveFailed(conversation,text,selectedThread,selectedReply,op,row.optLong("created"));handler.post{localMessages[key]?.remove(failed);if(isAttachedToWindow)render()}}catch(_:Exception){/* Keep the selectable text visible while storage is unavailable. */}}};if(isAttachedToWindow)render();host.error(e.message?:"Bericht kon niet lokaal worden opgeslagen")}}}}
+ private fun send(){;val c=current()?:return;if(!c.enabled||!c.canSend){host.error("Versturen is niet toegestaan voor deze bron.");return};val text=input.text.toString();if(text.isBlank())return;handler.removeCallbacks(saveDraft);val conversation=c.id;val selectedThread=thread;val selectedReply=replyTo;val dispatchBinding=transport.activeBinding();val key=scope();val op=java.util.UUID.randomUUID().toString();val row=JSONObject().put("id",op).put("text",text).put("state","queued").put("isOwn",true).put("created",System.currentTimeMillis());localMessages.getOrPut(key){mutableListOf()}.add(row);changing=true;input.setText("");changing=false;draftCache[key]="" to 0;savedDraft=Triple(key,"",0);render(forceFollow=true);storage.execute{try{store.queue(conversation,text,selectedThread,selectedReply,op,dispatchBinding);handler.post{localMessages[key]?.remove(row);if(isAttachedToWindow){render();flush()}}}catch(e:Exception){handler.post{localMessages[key]?.remove(row);val previous=if(scope()==key)input.text.toString() else draftCache[key]?.first.orEmpty();if(previous.isEmpty()){draftCache[key]=text to text.length;if(scope()==key&&input.text.isEmpty()){changing=true;input.setText(text);input.setSelection(text.length);changing=false;savedDraft=null;persistDraft()}else{storage.execute{try{store.saveDraft(key,text,text.length)}catch(failure:Exception){handler.post{host.error(failure.message?:"Concept kon niet worden opgeslagen")}}}}}else{val failed=JSONObject().put("id",op).put("text",text).put("state","rejected").put("uiStatus","local_save_failed").put("isOwn",true).put("created",row.optLong("created"));localMessages.getOrPut(key){mutableListOf()}.add(failed);storage.execute{try{store.saveFailed(conversation,text,selectedThread,selectedReply,op,row.optLong("created"));handler.post{localMessages[key]?.remove(failed);if(isAttachedToWindow)render()}}catch(_:Exception){/* Keep the selectable text visible while storage is unavailable. */}}};if(isAttachedToWindow)render();host.error(e.message?:"Bericht kon niet lokaal worden opgeslagen")}}}}
  private fun recordReceipt(id:String,status:String,remote:String?){inFlight.add(id);pendingReceipts[id]=PendingReceipt(status,remote);persistReceipt(id)}
  private fun persistReceipt(id:String){val receipt=pendingReceipts[id]?:return;if(!receiptWrites.add(id))return
-  storage.execute{try{store.state(id,receipt.status,receipt.remote);handler.post{receiptWrites.remove(id);if(pendingReceipts[id]===receipt){pendingReceipts.remove(id);receiptErrors.remove(id);inFlight.remove(id);sendFailures=0;retryAt=0;if(isAttachedToWindow)render();flush()}}}catch(e:Exception){handler.post{receiptWrites.remove(id);lastError=e.message?:"Lokale opslag";if(receiptErrors.add(id))host.error(lastError)}}}
+  storage.execute{try{store.state(id,receipt.status,receipt.remote,receipt.code);handler.post{receiptWrites.remove(id);if(pendingReceipts[id]===receipt){pendingReceipts.remove(id);receiptErrors.remove(id);inFlight.remove(id);sendFailures=0;retryAt=0;if(isAttachedToWindow)render();flush()}}}catch(e:Exception){handler.post{receiptWrites.remove(id);lastError=e.message?:"Lokale opslag";if(receiptErrors.add(id))host.error(lastError)}}}
  }
  private fun canFlush()=isAttachedToWindow&&LiveUpdates.active&&LiveUpdates.ready&&transport.configured()&&SystemClock.uptimeMillis()>=retryAt
  private fun flush(){
@@ -453,20 +456,39 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
    outboxLoading=false;if(!canFlush()||binding!=transport.activeBinding()||inFlight.isNotEmpty()||message==null)return@post
    val conversation=store.conversation(message.optString("conversationId"));if(conversation!=null&&(!conversation.enabled||!LiveUpdates.canRead(conversation.connection)))return@post
    val id=message.getString("opId");inFlight.add(id)
-   transport.request("/v1/chat/messages",message,{response->
+   transport.send(message,{response->
     require(response.optString("opId")==id){"Verzendbewijs hoort bij een ander bericht"}
     val status=response.getString("status");require(status in listOf("accepted","uncertain","rejected")){"Onbekende verzendstatus"}
     recordReceipt(id,status,response.optString("resourceId").takeIf{it.isNotEmpty()})
    },{
-    if(it=="Serverfout 401")LiveUpdates.authenticationBlocked=true
-    inFlight.remove(id);sendFailures=(sendFailures+1).coerceAtMost(4);retryAt=SystemClock.uptimeMillis()+(5000L shl sendFailures);lastError=it
+    if(it.permanent||it.delivery==nl.tader.handoff.HumanDelivery.UNKNOWN){
+     inFlight.add(id);pendingReceipts[id]=PendingReceipt(if(it.delivery==nl.tader.handoff.HumanDelivery.UNKNOWN)"uncertain"else"rejected",null,it.code);persistReceipt(id)
+    }else{inFlight.remove(id);sendFailures=(sendFailures+1).coerceAtMost(4);retryAt=SystemClock.uptimeMillis()+(5000L shl sendFailures)}
+    lastError=it.display
    })
   }}catch(e:Exception){handler.post{outboxLoading=false;lastError=e.message?:"Lokale opslag";host.error(lastError)}}}
  }
  override fun refreshFromLive(resource:String,connection:String?){visibleInterest();if(connection!=null&&current()?.connection!=connection)return;if(resource=="chat"&&connection!=null){if(active.isNotEmpty())fetchMessages(active);flush();return};refreshFromLive(resource)}
  private var previouslyAllowed=false
  override fun refreshFromLive(resource:String){visibleInterest();if(resource=="source")directory.invalidate();val c=current();val allowed=c!=null&&LiveUpdates.canRead(c.connection);val becameReadable=allowed&&!previouslyAllowed;if(becameReadable)readAfter.remove(store.scope(c!!.id,thread));previouslyAllowed=allowed;if(resource=="connection"){render();directory.refresh();if(becameReadable&&c!=null)fetchMessages(c.id);return};if(resource=="manual"){if(c?.contract!=true)refresh(false);return};if(resource=="activity"){handler.removeCallbacks(poll);if(LiveUpdates.active&&isAttachedToWindow)handler.postDelayed(poll,15000)};if(resource in listOf("all","chat","source","activity")&&LiveUpdates.active&&isAttachedToWindow)refresh(false)}
- fun refresh(manual:Boolean=true){if(manual){unreadSnapshots.retry(transport.activeBinding());readAfter.remove(scope())};if(refreshing||!LiveUpdates.active||LiveUpdates.authenticationBlocked)return;if(!transport.configured()){if(manual)configure();return};refreshing=true;directory.refresh(force=manual);syncMetadata();transport.request("/v1/chat/conversations",null,{value->val a=value.optJSONArray("conversations")?:JSONArray();storage.execute{try{store.putAll(a);handler.post{refreshing=false;picker?.update(store.conversations());if(isAttachedToWindow){render();flush();if(active.isNotEmpty())fetchMessages(active)}}}catch(e:Exception){handler.post{refreshing=false;lastError=e.message?:"Lokale opslag";if(manual)host.error(lastError)}}}},{refreshing=false;lastError=it;if(manual)host.error(it)})}
+ fun refresh(manual:Boolean=true){
+  if(manual){unreadSnapshots.retry(transport.activeBinding());readAfter.remove(scope())}
+  if(refreshing||!LiveUpdates.active||LiveUpdates.authenticationBlocked)return
+  if(!transport.configured()){if(manual)configure();return}
+  refreshing=true;directory.refresh(force=manual);syncMetadata();val binding=transport.activeBinding();val seen=mutableSetOf<String>();var pages=0
+  fun failed(error:String){refreshing=false;lastError=error;if(manual)host.error(error)}
+  fun page(cursor:String?){
+   if(binding!=transport.activeBinding()){failed(UiStyle.label("Server changed. Open Chat setup.","Server gewijzigd. Open Chat instellen."));return}
+   transport.request("/v1/chat/conversations"+(cursor?.let{"?cursor="+android.net.Uri.encode(it)}?:""),null,{value->
+    val rows=value.optJSONArray("conversations")?:JSONArray();val next=value.optString("nextCursor").takeUnless{it.isEmpty()||it=="null"}
+    storage.execute{try{transport.withBinding(binding){store.putAll(rows)};handler.post{
+     picker?.update(store.conversations());if(isAttachedToWindow)render()
+     if(next!=null&&seen.add(next)&&++pages<100)page(next)else{refreshing=false;flush();if(active.isNotEmpty())fetchMessages(active)}
+    }}catch(e:Exception){handler.post{failed(e.message?:"Lokale opslag")}}}
+   },::failed)
+  }
+  page(null)
+ }
  private val readAfter=mutableMapOf<String,Long>()
  private fun fetchMessages(id:String,olderPage:Boolean=false,retry:HumanHistoryRequest?=null){
   val c=store.conversation(id)?:return
@@ -553,7 +575,7 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
   val target=conversation to message.getString("remoteId")
   if(!reactionPending.add(target)){host.error("Er wordt al een reactie voor dit bericht verwerkt.");return}
   render()
-  val request=JSONObject().put("opId",java.util.UUID.randomUUID().toString()).put("conversationId",conversation).put("messageId",message.getString("remoteId")).put("emoji",emoji).put("remove",remove)
+  val request=JSONObject().put("opId",java.util.UUID.randomUUID().toString()).put("conversationId",conversation).put("messageId",message.getString("remoteId")).put("emoji",emoji).put("remove",remove).apply{val selectedThread=message.optString("threadId");if(selectedThread.isNotEmpty())put("threadId",selectedThread)}
   transport.request("/v1/chat/reactions",request,{r->reactionPending.remove(target);if(isAttachedToWindow)render();when(r.optString("status")){"accepted"->fetchMessages(conversation);"rejected"->host.error(when(r.optString("code")){"unsupported","not_found"->"De chatdienst ondersteunt deze reactie op dit bericht niet.";"permission_denied"->"Geen toestemming om hier te reageren.";"invalid_request"->"Deze reactie wordt niet ondersteund door de chatdienst.";else->"Reactie geweigerd door de dienst."});else->host.error("Reactie onzeker; controleer de chatdienst voordat je opnieuw reageert.")}},{reactionPending.remove(target);if(isAttachedToWindow)render();host.error("Reactie niet bevestigd; controleer de chatdienst voordat je opnieuw reageert.")})
  }
  fun leaveThread(){if(thread.isEmpty())return;seekingUnread=null;persistDraft();thread="";replyTo="";saveThread();loadDraft();render();fetchMessages(active)}
@@ -563,8 +585,8 @@ private class ChatWorkspace(val host:EpocHost):LinearLayout(host.activity),Feedb
  /** Bijlage/Plak: the transport carries text only, so a clipboard item (text or a shared link/URI) is pasted at the cursor. */
  fun paste(){val text=clipboardText();if(text.isEmpty()||!input.isEnabled)return;val a=input.selectionStart.coerceAtLeast(0);val b=input.selectionEnd.coerceAtLeast(0);input.text.replace(minOf(a,b),maxOf(a,b),text);input.requestFocus()}
  fun search(){val field=EditText(context).apply{UiStyle.bindText(this);hintUi("Zoek tekst in geladen berichten");setText(query)};EpocDialogBuilder(context).titleUi("Zoeken in gesprek").setView(field).positiveUi("Zoek"){_,_->query=field.text.toString();render()}.neutralUi("Alles tonen"){_,_->query="";render()}.negativeUi("Annuleren",null).showUi()}
- private fun showNavigator(mode:ConversationFilter){tableOpen=true;render();table.beginSearch(mode);directory.refresh()}
- fun chooseUnread(){showNavigator(ConversationFilter.UNREAD)}
+ private fun showNavigator(mode:ConversationFilter,search:Boolean=false){tableOpen=true;render();if(search)table.beginSearch(mode)else table.restoreNavigation();directory.refresh()}
+ fun chooseUnread(){showNavigator(ConversationFilter.UNREAD,true)}
  fun nextUnread(){
   val rows=navigationDirectory
   val next=nextUnreadConversation(rows,active,::navigationState)

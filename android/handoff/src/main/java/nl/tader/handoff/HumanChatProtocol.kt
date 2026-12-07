@@ -8,6 +8,9 @@ import android.net.Uri
 import android.os.Bundle
 import org.json.JSONObject
 
+enum class HumanDelivery { NOT_DISPATCHED, REJECTED, UNKNOWN }
+class HumanChatFailure(val code:String,val delivery:HumanDelivery):IllegalStateException(code)
+
 /** The entire cross-package surface. No URL, HTTP method, bearer token or provider command. */
 object HumanChatProtocol {
  const val VERSION=1
@@ -18,12 +21,12 @@ object HumanChatProtocol {
  val URI:Uri=Uri.parse("content://$AUTHORITY")
  const val MAX_BYTES=384*1024
  enum class Operation(val fields:Set<String>) {
-  BOOTSTRAP(emptySet()), SOURCES(emptySet()), CONVERSATIONS(emptySet()),
+  BOOTSTRAP(emptySet()), SOURCES(emptySet()), CONVERSATIONS(setOf("cursor")),
   DISCOVER(setOf("sourceId","cursor")), OPEN(setOf("sourceId","target")),
   HISTORY(setOf("conversationId","threadId","cursor")),
   SEND(setOf("opId","conversationId","text","threadId","replyToId")),
   REACTION_CAPABILITY(setOf("conversationId")),
-  REACT(setOf("opId","conversationId","messageId","emoji","remove")),
+  REACT(setOf("opId","conversationId","messageId","emoji","remove","threadId")),
   ACTIVE(setOf("clientId","sequence","conversationId","threadId")), STATE(emptySet())
  }
  fun validate(op:Operation,args:JSONObject) {
@@ -55,10 +58,10 @@ object HumanChatProtocol {
   require(pm.checkSignatures(context.packageName,CORE)==PackageManager.SIGNATURE_MATCH){"chat_signature_mismatch"}
  }
  fun call(context:Context,op:Operation,args:JSONObject=JSONObject(),binding:String=""):JSONObject {
-  verifyCore(context);validate(op,args)
+  try{verifyCore(context);validate(op,args)}catch(e:Exception){throw HumanChatFailure(e.message?.takeIf{it.startsWith("chat_")}?:"chat_invalid_request",HumanDelivery.NOT_DISPATCHED)}
   val reply=context.contentResolver.call(URI,op.name,null,Bundle().apply{putInt("protocol",VERSION);putString("binding",binding);putString("payload",args.toString())})?:error("chat_core_unavailable")
   check(reply.getInt("protocol")==VERSION){"chat_protocol_mismatch"}
-  reply.getString("error")?.let{error(it)}
+  reply.getString("error")?.let{throw HumanChatFailure(it,runCatching{HumanDelivery.valueOf(reply.getString("delivery").orEmpty())}.getOrDefault(HumanDelivery.UNKNOWN))}
   val raw=reply.getString("payload")?:error("chat_core_invalid_reply")
   check(raw.toByteArray(Charsets.UTF_8).size<=MAX_BYTES){"chat_reply_too_large"}
   return JSONObject(raw)

@@ -1,0 +1,31 @@
+package nl.tader.chat
+
+import org.junit.Test
+import org.junit.Assert.*
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk=[27])
+class ChatBindingRecoveryTest {
+ private val context get()=RuntimeEnvironment.getApplication() as android.content.Context
+ private val dataset="b106ad1c-f756-4cc7-937b-1ecb7ea80873"
+ private val generation="d579e407-01f7-44b9-848e-4e16ddf0c95d"
+ private fun binding(value:String){context.getSharedPreferences("chat-server",0).edit().putString("binding",value).commit()}
+ @Test fun explicitSameDatasetReauthorizationRetainsDraftAndFencesOldQueuedOperations(){
+  ChatStore(context,"binding-recovery.sqlite").use{store->store.bindVerified("first",dataset,generation);binding("first");store.put("c","Conversation","Fixture","human");val old=store.queue("c","Old queued text");store.saveDraft("c","New local draft",4);assertEquals(old,store.pending().single().getString("opId"))
+   store.bindVerified("rotated",dataset,generation);binding("rotated");assertTrue(store.pending().isEmpty());assertEquals("blocked",store.messages("c").single().getString("state"));assertEquals("New local draft" to 4,store.draft("c"));val next=store.queue("c","New authorized operation");assertEquals(next,store.pending().single().getString("opId"));assertNotEquals(old,next)
+  }
+ }
+ @Test fun interruptedPreferenceCommitIsRestartableWithoutReplayingOldQueue(){
+  val name="interrupted-binding.sqlite";var op=""
+  ChatStore(context,name).use{it.bindVerified("old",dataset,generation);binding("old");it.put("c","Conversation","Fixture","human");op=it.queue("c","Retain this operation");it.bindVerified("new",dataset,generation)}
+  ChatStore(context,name).use{it.bindVerified("new",dataset,generation);binding("new");assertTrue(it.pending().isEmpty());assertEquals(op,it.messages("c").single().getString("id"));assertEquals(UnreadDatabaseBinding.key("new"),it.unreadOwner()?.owner)}
+ }
+ @Test fun restoredDatasetCannotRelabelOwnedHumanHistory(){ChatStore(context,"restore-fence.sqlite").use{store->store.bindVerified("one",dataset,generation);binding("one");store.put("c","Conversation","Fixture","human");store.saveDraft("c","Retained",2);try{store.bindVerified("two",dataset,"e7368e08-c7bd-46f8-b1ef-43f3a90f60e2");fail()}catch(_:IllegalArgumentException){};assertEquals(UnreadDatabaseBinding.key("one"),store.unreadOwner()?.owner);assertEquals("Retained" to 2,store.draft("c"))}}
+ @Test fun unknownPopulatedStoreIsNotAdopted(){ChatStore(context,"unknown-owner.sqlite").use{it.put("c","Conversation","Fixture","human");try{it.bindVerified("new",dataset,generation);fail()}catch(_:IllegalArgumentException){};assertNull(it.unreadOwner())}}
+ @Test fun refusedOrUncertainSendDoesNotBlockLaterQueuedMessages(){ChatStore(context,"refused-outbox.sqlite").use{store->binding("fixture");store.put("c","Conversation","Fixture","human");val refused=store.queue("c","Out of window","thread","old-reply");val next=store.queue("c","Independent message");store.state(refused,"rejected",uiStatus="chat_thread_target_mismatch");assertEquals(next,store.pending().single().getString("opId"));store.state(refused,"uncertain");assertEquals(next,store.pending().single().getString("opId"))}}
+ @Test fun invalidReceiptBecomesUncertainInsteadOfCrashingTheUi(){var outcome:ChatTransport.SendFailure?=null;ChatTransport(context).dispatchSendResult(org.json.JSONObject(),{require(it.has("opId"))},{outcome=it});assertEquals(nl.tader.handoff.HumanDelivery.UNKNOWN,outcome?.delivery);assertFalse(outcome!!.permanent)}
+}

@@ -14,12 +14,16 @@ class ChatNativeChecks:Instrumentation() {
  override fun onCreate(arguments:Bundle?){super.onCreate(arguments);phase=arguments?.getString("phase")?:phase;start()}
  override fun onStart(){val result=Bundle();try{
   val ctx=targetContext;check(ctx.packageName==HumanChatProtocol.CHAT)
-  if(phase=="before-consent"){
-   try{HumanChatProtocol.call(ctx,Operation.BOOTSTRAP);error("Consent was bypassed")}catch(e:IllegalStateException){check(e.message=="chat_setup_required")}
+  if(phase in setOf("before-consent","show-setup")){
+   if(phase=="before-consent")try{HumanChatProtocol.call(ctx,Operation.BOOTSTRAP);error("Consent was bypassed")}catch(e:IllegalStateException){check(e.message=="chat_setup_required")}
    val activity=startActivitySync(Intent(ctx,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
    runOnMainSync{activity.startActivityForResult(HumanChatProtocol.setupIntent(),7142)}
    result.putString("result","Consent required; Core consent surface opened");finish(-1,result);return
   }
+  if(phase=="after-update"){ChatStore(ctx).use{check(it.draft("human-one")==("A new local draft" to 7));check(it.messages("human-one").isNotEmpty())};result.putString("result","PASS: independent Chat update retained its new draft, cursor and history while Core stayed fixed");finish(-1,result);return}
+  val ready=java.util.concurrent.CountDownLatch(1);var setupError:String?=null
+  nl.tader.chat.ChatTransport(ctx).bootstrap({ready.countDown()},{setupError=it;ready.countDown()})
+  check(ready.await(15,java.util.concurrent.TimeUnit.SECONDS)&&setupError==null){setupError?:"Bootstrap timed out"}
   val info=HumanChatProtocol.call(ctx,Operation.BOOTSTRAP);val binding=info.getString("binding")
   check(!info.toString().contains("synthetic-chat-fixture-token"))
   val sources=HumanChatProtocol.call(ctx,Operation.SOURCES,binding=binding).getJSONArray("sources")

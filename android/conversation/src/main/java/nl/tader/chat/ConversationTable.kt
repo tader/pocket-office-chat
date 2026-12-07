@@ -28,6 +28,8 @@ internal class ConversationTable(context:Context,includeAttention:Boolean=false,
  private var shown=emptyList<Row>()
  private var candidates=emptyList<Row>()
  private var selectedId=""
+ private data class ReturnPosition(val first:Int,val top:Int,val id:String,val searchFocused:Boolean,val cursor:Int)
+ private var returnPosition:ReturnPosition?=null
  private var compact=false
  private var compactTyping=false
  private var condensedRows=false
@@ -88,7 +90,7 @@ internal class ConversationTable(context:Context,includeAttention:Boolean=false,
   search.setOnEditorActionListener{_,action,_->if(action==android.view.inputmethod.EditorInfo.IME_ACTION_DONE){openHighlighted();true}else false}
   search.setOnKeyListener{_,key,event->conversationSearchKey(key,event,{delta->selection.move(shown.map{it.conversation.id},delta);highlightSelection()},::openHighlighted)}
   list.setOnKeyListener{_,key,event->if(key==android.view.KeyEvent.KEYCODE_ENTER)conversationSearchKey(key,event,{},::openHighlighted)else false}
-  list.onItemClickListener=AdapterView.OnItemClickListener{_,_,position,_->shown.getOrNull(position)?.let{selection.select(it.conversation.id);open(selection.id)}}
+  list.onItemClickListener=AdapterView.OnItemClickListener{_,_,position,_->shown.getOrNull(position)?.let{selection.select(it.conversation.id);openRemembered(selection.id)}}
   list.onItemSelectedListener=object:AdapterView.OnItemSelectedListener{override fun onNothingSelected(parent:AdapterView<*>?){adapter.notifyDataSetChanged()};override fun onItemSelected(parent:AdapterView<*>?,view:View?,position:Int,id:Long){selection.select(shown.getOrNull(position)?.conversation?.id.orEmpty());adapter.notifyDataSetChanged()}}
   search.setOnFocusChangeListener{_,_->adapter.notifyDataSetChanged()}
   list.setOnFocusChangeListener{_,_->adapter.notifyDataSetChanged()}
@@ -134,7 +136,8 @@ internal class ConversationTable(context:Context,includeAttention:Boolean=false,
   if(index>=0){list.setItemChecked(index,true);list.setSelection(index)}
   adapter.notifyDataSetChanged()
  }
- private fun openHighlighted(){shown.firstOrNull{it.conversation.id==selection.id}?.let{open(it.conversation.id)}}
+ private fun openRemembered(id:String){returnPosition=ReturnPosition(list.firstVisiblePosition,list.getChildAt(0)?.top?:0,id,search.hasFocus(),search.selectionStart);open(id)}
+ private fun openHighlighted(){shown.firstOrNull{it.conversation.id==selection.id}?.let{openRemembered(it.conversation.id)}}
  private fun updateFilterButtons(){filters.update(readFilter,candidates.map{it.state})}
  private fun showFilters(){
   if(filtersDialog?.isShowing==true)return
@@ -151,9 +154,11 @@ internal class ConversationTable(context:Context,includeAttention:Boolean=false,
  override fun onDetachedFromWindow(){detaching=true;filtersDialog?.let{it.dismiss();restoreFilters(it)};super.onDetachedFromWindow()}
  fun setReadFilter(mode:ConversationFilter){readFilter=mode;filter()}
  fun beginSearch(mode:ConversationFilter=ConversationFilter.ALL){
-  search.setText("");source.setSelection(0);setReadFilter(mode);search.requestFocus();search.selectAll()
+  returnPosition=null;search.setText("");source.setSelection(0);setReadFilter(mode);search.requestFocus();search.selectAll()
  }
- fun focusList(){list.requestFocus()}
+ /** Return from detail without changing the user’s query, source or acknowledgement state. */
+ fun restoreNavigation(){val saved=returnPosition;if(saved==null){focusList();return};selection.select(saved.id);adapter.notifyDataSetChanged();post{list.setSelectionFromTop(saved.first,saved.top);if(saved.searchFocused){search.requestFocus();search.setSelection(saved.cursor.coerceIn(0,search.length()))}else list.requestFocus()}}
+ fun focusList(){if(returnPosition!=null)restoreNavigation()else list.requestFocus()}
  override fun onSizeChanged(w:Int,h:Int,oldw:Int,oldh:Int){
   super.onSizeChanged(w,h,oldw,oldh)
   val next=w<dp(400)||h<dp(360)
