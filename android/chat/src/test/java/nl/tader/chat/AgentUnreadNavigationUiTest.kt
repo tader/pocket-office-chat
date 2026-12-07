@@ -60,6 +60,10 @@ class AgentUnreadNavigationUiTest {
   // The selection shadow leaves oversized rows at their top; exercise actual pixel scrolling too.
   repeat(10){list.scrollListBy(5000)};layoutCarets()
   assertEquals("first=${list.firstVisiblePosition} top=${list.getChildAt(0)?.top} last=${list.lastVisiblePosition} bottom=${list.getChildAt(list.childCount-1)?.bottom} height=${list.height} pending=${field("latestAfterLayout").get(workspace)}",View.INVISIBLE,caret("chat.latest").visibility);assertEquals(View.VISIBLE,caret("chat.firstUnread").visibility)
+  fun bounds(v:View)=android.graphics.Rect().also{val xy=IntArray(2);v.getLocationOnScreen(xy);it.set(xy[0],xy[1],xy[0]+v.width,xy[1]+v.height)}
+  val upOnly=bounds(caret("chat.firstUnread"));list.scrollListBy(-1);layoutCarets()
+  assertEquals(View.VISIBLE,caret("chat.latest").visibility);assertEquals(upOnly,bounds(caret("chat.latest")))
+  list.scrollListBy(1);layoutCarets();assertEquals(upOnly,bounds(caret("chat.firstUnread")))
   val index=(0 until rows.count).first{rows.getItem(it).key=="history:row-2"}
   list.setSelectionFromTop(index,0);layoutCarets();assertEquals(View.INVISIBLE,caret("chat.firstUnread").visibility)
   list.scrollListBy(200);layoutCarets();assertEquals("first=${list.firstVisiblePosition} top=${list.getChildAt(0)?.top} unreadIndex=$index count=${rows.count}",View.VISIBLE,caret("chat.firstUnread").visibility);assertEquals(View.VISIBLE,caret("chat.latest").visibility)

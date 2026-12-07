@@ -55,6 +55,10 @@ class UnreadWorkspaceTest {
   input.setText("Synthetic retained draft");input.setSelection(6);scroll.jumpLatest();layout()
   fun append(id:String,time:Long){(get("store") as ChatStore).receive("chat",JSONArray().put(JSONObject().put("id",id).put("text","Long synthetic incoming message.\n".repeat(100)).put("created",time)));render();layout()}
   append("long-last",40);assertEquals(View.INVISIBLE,caret("chat.latest").visibility);assertEquals("target=${get("renderedUnreadTarget")} y=${scroll.scrollY} height=${scroll.height} content=${scroll.getChildAt(0).height} follow=${scroll.followsLatest()}",View.VISIBLE,caret("chat.firstUnread").visibility)
+  fun bounds(v:View)=android.graphics.Rect().also{val xy=IntArray(2);v.getLocationOnScreen(xy);it.set(xy[0],xy[1],xy[0]+v.width,xy[1]+v.height)}
+  val upOnly=bounds(caret("chat.firstUnread"));val width=scroll.width
+  scroll.restore(scroll.scrollY-1,false);layout();assertEquals(View.VISIBLE,caret("chat.latest").visibility);assertEquals(upOnly,bounds(caret("chat.latest")))
+  scroll.jumpLatest();layout();assertEquals(upOnly,bounds(caret("chat.firstUnread")));assertEquals(width,scroll.width)
   scroll.restore(0,false);layout();val y=scroll.scrollY;val checkpoint=store.readCheckpoint("chat")
   append("another",50);assertEquals(y,scroll.scrollY);assertFalse(scroll.followsLatest());assertEquals(View.VISIBLE,caret("chat.latest").visibility);assertEquals(checkpoint,store.readCheckpoint("chat"))
   val activate=workspace.javaClass.getDeclaredMethod("activate",String::class.java).apply{isAccessible=true};activate.invoke(workspace,"other");drain();layout();assertEquals(View.INVISIBLE,caret("chat.latest").visibility);assertEquals(View.INVISIBLE,caret("chat.firstUnread").visibility)
