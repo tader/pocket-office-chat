@@ -17,9 +17,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   check:
-    uses: tader/pocket-office-launcher/.github/workflows/android.yml@9630ee1870d3890d51c5fdbba64118702a5eefcb
+    uses: ./.github/workflows/human-chat.yml
     with:
-      module: chat
-      automation_ref: 9630ee1870d3890d51c5fdbba64118702a5eefcb
       ref: ${{ github.sha }}
       expected_sha: ${{ github.event.inputs.expected_sha || '' }}

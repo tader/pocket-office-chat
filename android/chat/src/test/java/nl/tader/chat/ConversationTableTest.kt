@@ -80,7 +80,7 @@ class ConversationTableTest {
   val list=all(table).filterIsInstance<ListView>().single()
   fun filter(name:String){all(table).first{it.tag=="chat.table.filter.$name"}.performClick();shadowOf(Looper.getMainLooper()).idle()}
   filter("unread");assertEquals(2,list.count)
-  filter("attention");assertEquals(1,list.count);assertTrue(list.adapter.getItem(0).toString().contains("attention"))
+  assertTrue(all(table).none{it.tag=="chat.table.filter.attention"})
   filter("read");assertEquals(1,list.count)
   val search=all(table).first{it.tag=="chat.table.search"} as EditText;search.setText("missing")
   table.beginSearch(ConversationFilter.UNREAD);shadowOf(Looper.getMainLooper()).idle();assertEquals("",search.text.toString());assertEquals(2,list.count)

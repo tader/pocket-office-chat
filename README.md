@@ -1,6 +1,6 @@
 # Pocket Office — Chat
 
-Chat feature module for Pocket Office on the Gemini PDA.
+Human Chat application and the Core-hosted Agent component for Pocket Office on the Gemini PDA.
 
 Part of [Pocket Office](https://github.com/tader/pocket-office-launcher), an experimental Psion/EPOC-inspired office environment for Android 8.1 and later.
 
@@ -10,13 +10,12 @@ Clone the required repositories beside this one, keeping their names:
 
 ```sh
 git clone https://github.com/tader/pocket-office-chat.git
-git clone https://github.com/tader/pocket-office-core.git
 git clone https://github.com/tader/pocket-office-toolkit.git
 cd pocket-office-chat/android
-./gradlew :chat:assembleDebug
+./gradlew :app:assembleDebug
 ```
 
-Requires JDK 17, Android SDK 36 and the checked-in Gradle wrapper. Set `ANDROID_HOME` or an untracked `android/local.properties`. Native builds also require Rust with `aarch64-linux-android` and `x86_64-linux-android` targets, NDK 28.2.13676358 and CMake 3.22.1.
+Requires JDK 17, Android SDK 36 and the checked-in Gradle wrapper. Set `ANDROID_HOME` or an untracked `android/local.properties`. The human Chat APK needs no native toolchain. Core continues to own the native Office engine.
 
 ### Conversation navigation
 
@@ -24,7 +23,7 @@ The unread caret hides when the top edge of the authoritative first unread messa
 
 The latest caret hides only at the actual content bottom on the latest page. A partially visible final row still needs it, and older agent pages retain it even when their rows fit. Each hidden caret leaves touch, focus and accessibility navigation. A lone unread caret occupies the latest caret's bottom/right anchor; when both are visible, unread stays above latest (or beside it in short viewports). The surrounding gutter remains reserved to avoid reflow or scroll changes. Ctrl+U and Ctrl+End remain registered. Very short keyboard viewports retain the existing space-saving fallback.
 
-This repository contains an Android library module hosted by the launcher; it does not produce a standalone app APK. Its module boundary and package names are preserved.
+The `app` module produces the independent `nl.tader.pocketoffice.chat` APK. The `agent` library stays inside Core. See [package boundaries, setup protocol, product flows and release requirements](docs/app-boundaries.md).
 
 Run module tests with `cd android && ./gradlew :chat:testDebugUnitTest`.
 

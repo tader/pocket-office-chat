@@ -1,0 +1,40 @@
+package nl.tader.humanchat
+
+import android.app.Instrumentation
+import android.content.Intent
+import android.os.Bundle
+import nl.tader.chat.ChatStore
+import nl.tader.handoff.HumanChatProtocol
+import nl.tader.handoff.HumanChatProtocol.Operation
+import org.json.JSONObject
+
+/** Exact-package, synthetic native IPC/isolation checks; no provider credentials or live data. */
+class ChatNativeChecks:Instrumentation() {
+ private var phase="before-consent"
+ override fun onCreate(arguments:Bundle?){super.onCreate(arguments);phase=arguments?.getString("phase")?:phase;start()}
+ override fun onStart(){val result=Bundle();try{
+  val ctx=targetContext;check(ctx.packageName==HumanChatProtocol.CHAT)
+  if(phase=="before-consent"){
+   try{HumanChatProtocol.call(ctx,Operation.BOOTSTRAP);error("Consent was bypassed")}catch(e:IllegalStateException){check(e.message=="chat_setup_required")}
+   val activity=startActivitySync(Intent(ctx,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+   runOnMainSync{activity.startActivityForResult(HumanChatProtocol.setupIntent(),7142)}
+   result.putString("result","Consent required; Core consent surface opened");finish(-1,result);return
+  }
+  val info=HumanChatProtocol.call(ctx,Operation.BOOTSTRAP);val binding=info.getString("binding")
+  check(!info.toString().contains("synthetic-chat-fixture-token"))
+  val sources=HumanChatProtocol.call(ctx,Operation.SOURCES,binding=binding).getJSONArray("sources")
+  check(sources.length()==1&&sources.getJSONObject(0).getString("kind")=="human")
+  val conversations=HumanChatProtocol.call(ctx,Operation.CONVERSATIONS,binding=binding).getJSONArray("conversations")
+  check(conversations.length()==2&&(0 until conversations.length()).all{conversations.getJSONObject(it).getString("kind")=="human"})
+  try{HumanChatProtocol.call(ctx,Operation.HISTORY,JSONObject().put("conversationId","agent-session"),binding);error("Agent was exposed")}catch(e:IllegalStateException){check(e.message=="chat_conversation_denied")}
+  try{HumanChatProtocol.call(ctx,Operation.HISTORY,JSONObject().put("conversationId","human-one").put("threadId","foreign-thread"),binding);error("Foreign thread accepted")}catch(e:IllegalStateException){check(e.message=="chat_target_not_in_recent_history")}
+  val op="b704227b-7f64-4840-947a-ad7f26ad08f3";val send=JSONObject().put("opId",op).put("conversationId","human-one").put("text","Synthetic native send")
+  repeat(2){val receipt=HumanChatProtocol.call(ctx,Operation.SEND,send,binding);check(receipt.getString("opId")==op&&receipt.getString("status")=="accepted")}
+  try{HumanChatProtocol.call(ctx,Operation.CONVERSATIONS,binding="stale-binding");error("Stale binding accepted")}catch(e:IllegalStateException){check(e.message=="chat_binding_changed")}
+  val history=HumanChatProtocol.call(ctx,Operation.HISTORY,JSONObject().put("conversationId","human-one"),binding).getJSONArray("messages")
+  ChatStore(ctx).use{store->store.putAll(conversations);store.receive("human-one",history);store.saveDraft("human-one","A new local draft",7)}
+  check(!ctx.getSharedPreferences("chat-server",0).contains("token"))
+  ctx.getSharedPreferences("chat-ui",0).edit().putString("tabs","[\"human-one\",\"human-two\"]").putString("active","human-one").commit()
+  result.putString("result","PASS: exact package, consent, human isolation, thread validation, stable send receipt, binding fence and no broad credential");finish(-1,result)
+ }catch(e:Exception){result.putString("error",e.toString());finish(1,result)}}
+}
