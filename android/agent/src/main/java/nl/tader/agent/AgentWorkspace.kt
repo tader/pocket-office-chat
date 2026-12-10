@@ -210,8 +210,10 @@ class AgentWorkspace(
    command("chat.agent.runs",AgentWord.RUNS,path=listOf("Agent"),enabled={session.isNotEmpty()&&supportsRuns()}){runPicker(0)},
    command("chat.interrupt",AgentWord.STOP,"Bericht",enabled={supports(AgentCapability.CANCEL)&&protocol&&source?.canSend==true&&!authPaused&&selectedRun.isNotEmpty()}){interrupt()},
    command("chat.agent.receipts",AgentWord.RECEIPTS,path=listOf("Agent"),enabled={supports(AgentCapability.RECEIPTS)}){receipts()}
-  )+currentControls.map{controlCommand(it)}+rows.activityCommand
+  )+profileCommands()+currentControls.map{controlCommand(it)}+rows.activityCommand
  }
+ /** Bestand › New session with › one entry per writable Hermes profile; labels are provider data, not catalog text. */
+ private fun profileCommands():List<EpocCommand>{val path=listOf(UiStyle.label("New session with","Nieuwe sessie met"));return writableSources().map{s->EpocCommand(s.label+(if(s.profile.isNotBlank()&&s.profile!=s.label)" · "+s.profile else ""),id="chat.new.profile."+agentHash(s.providerId+"\u0000"+s.id).take(12),group="Bestand",menuPath=path,enabledNow={protocol&&!authPaused&&writableSources().any{it.id==s.id&&it.providerId==s.providerId}}){writableSources().firstOrNull{it.id==s.id&&it.providerId==s.providerId}?.let{newSession(it)}}}}
  /** Esc stops the selected run once focused children (activity rows, editor) leave the key unhandled. */
  override fun dispatchKeyEvent(event:KeyEvent):Boolean{if(super.dispatchKeyEvent(event))return true;if(event.keyCode!=KeyEvent.KEYCODE_ESCAPE)return false;val stop=menuCommands().firstOrNull{it.id=="chat.interrupt"}?:return false;if(stop.enabledNow?.invoke()!=true)return false;if(event.action==KeyEvent.ACTION_DOWN&&event.repeatCount==0)stop.action();return true}
  fun focusComposer(){input.requestFocus()}
@@ -491,10 +493,38 @@ class AgentWorkspace(
   }
  }
  private fun canCreate(binding:String,scope:String)=server==binding&&io.binding()==binding&&protocol&&!authPaused&&sources.any{it.scope(binding)==scope&&it.enabled&&it.canSend&&supports(AgentCapability.SEND,it)}
- private fun newSession(selected:AgentSource?=source){val s=selected?:run{chooseSources();return};if(!protocol||AgentCapability.SEND !in provider(s).capabilities(serverCapabilities,s)||!s.enabled||!s.canSend){host.error(AgentUi.word(AgentWord.READ_ONLY));return};val binding=server;val scope=s.scope(binding);val g=epoch;val field=EditText(context).apply{UiStyle.bindText(this)};val opened=EpocDialogBuilder(context).titleUi{AgentUi.word(AgentWord.NEW)}.setView(field).positiveUi("Maken"){_,_->
-   if(epoch!=g||!canCreate(binding,scope))return@positiveUi
-   val title=field.text.toString();work.execute{try{require(epoch==g&&canCreate(binding,scope)){"agent_binding_changed"};require(!store.unresolved(scope,"session.create","")){"agent_uncertain_session"};val body=JSONObject().put("opId",UUID.randomUUID().toString());if(title.isNotBlank())body.put("title",title);val result=actions.dispatch(binding,s,"session.create","",body);val projected=result.action.receipt?.optString("sessionId")?.let{store.session(scope,it)};main.post{if(epoch==g&&server==binding&&sources.any{it.scope(server)==scope}){lastError=result.failure;if(result.action.status=="accepted"){projected?.let{onOpenSession(sourceRow(s,it))}}else receipts(s);snapshot()}}}catch(e:Exception){main.post{host.error(e.message?:AgentUi.word(AgentWord.ERROR))}}}
-  }.negativeUi("Annuleren",null).createUi();Ui.watch(field,"agent-title-hint"){field.hint=AgentUi.word(AgentWord.TITLE)};creationDialog=opened;opened.showUi()
+ private fun writableSources()=sources.filter{it.enabled&&it.canSend&&supports(AgentCapability.SEND,it)}
+ /** Ctrl+N: pick a Hermes profile (1–9 or arrows + Enter), optional title. A [selected] profile starts at once. */
+ private fun newSession(selected:AgentSource?=null){
+  val writable=writableSources()
+  if(!protocol||writable.isEmpty()){host.error(AgentUi.word(AgentWord.READ_ONLY));return}
+  if(selected!=null){createSession(selected,"");return}
+  val field=EditText(context).apply{UiStyle.bindText(this);setSingleLine(true);tag="agent-new-title"}
+  Ui.watch(field,"agent-title-hint"){field.hint=UiStyle.label("Title (optional)","Titel (optioneel)")}
+  val list=LinearLayout(context).apply{orientation=LinearLayout.VERTICAL}
+  lateinit var opened:AlertDialog
+  fun start(s:AgentSource){opened.dismiss();createSession(s,field.text.toString())}
+  val rows=writable.mapIndexed{n,s->TextView(context).apply{
+   text=(if(n<9)"${n+1}  " else "    ")+s.label+(if(s.profile.isNotBlank()&&s.profile!=s.label)" · "+s.profile else "");tag="agent-new-profile-${n+1}";textSize=15f;minHeight=dp(40);gravity=android.view.Gravity.CENTER_VERTICAL;setPadding(dp(8),0,dp(8),0)
+   isFocusable=true;isClickable=true;setOnClickListener{start(s)}
+   setOnFocusChangeListener{v,f->val t=UiStyle.current();v.setBackgroundColor(if(f)t.selection else t.paper);(v as TextView).setTextColor(if(f)t.selectionInk else t.ink)}
+   UiStyle.watch(this,"agent-new-profile"){val t=UiStyle.current();setBackgroundColor(if(isFocused)t.selection else t.paper);setTextColor(if(isFocused)t.selectionInk else t.ink)}
+   list.addView(this,LinearLayout.LayoutParams(-1,-2))
+  }}
+  val box=LinearLayout(context).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(8),dp(4),dp(8),dp(4));addView(ScrollView(context).apply{addView(list)},LinearLayout.LayoutParams(-1,0,1f));addView(field)}
+  opened=EpocDialogBuilder(context).titleUi{AgentUi.word(AgentWord.NEW)}.setView(box).negativeUi("Annuleren",null).createUi()
+  opened.setOnKeyListener{_,key,e->
+   val digit=key-KeyEvent.KEYCODE_1
+   if(e.action==KeyEvent.ACTION_DOWN&&digit in 0..8&&!field.hasFocus()&&!e.isCtrlPressed){writable.getOrNull(digit)?.let{if(e.repeatCount==0)start(it)};true}
+   else if(e.action==KeyEvent.ACTION_DOWN&&key==KeyEvent.KEYCODE_ENTER&&field.hasFocus()){if(e.repeatCount==0)(writable.getOrNull(rows.indexOfFirst{it.isFocused}.takeIf{it>=0}?:writable.indexOf(source).coerceAtLeast(0))?:writable.first()).let{start(it)};true}
+   else false
+  }
+  opened.setOnShowListener{(rows.getOrNull(writable.indexOf(source))?:rows.first()).requestFocus()}
+  creationDialog=opened;opened.showUi()
+ }
+ private fun createSession(s:AgentSource,title:String){if(!protocol||AgentCapability.SEND !in provider(s).capabilities(serverCapabilities,s)||!s.enabled||!s.canSend){host.error(AgentUi.word(AgentWord.READ_ONLY));return};val binding=server;val scope=s.scope(binding);val g=epoch
+  if(!canCreate(binding,scope))return
+  work.execute{try{require(epoch==g&&canCreate(binding,scope)){"agent_binding_changed"};require(!store.unresolved(scope,"session.create","")){"agent_uncertain_session"};val body=JSONObject().put("opId",UUID.randomUUID().toString());if(title.isNotBlank())body.put("title",title);val result=actions.dispatch(binding,s,"session.create","",body);val projected=result.action.receipt?.optString("sessionId")?.let{store.session(scope,it)};main.post{if(epoch==g&&server==binding&&sources.any{it.scope(server)==scope}){lastError=result.failure;if(result.action.status=="accepted"){projected?.let{onOpenSession(sourceRow(s,it))}}else receipts(s);snapshot()}}}catch(e:Exception){main.post{host.error(e.message?:AgentUi.word(AgentWord.ERROR))}}}
  }
  private fun send(){val s=source?:return;val id=session;if(!canSend()||input.text.isBlank())return;val revision=draftRevision;val text=input.text.toString();if(text.toByteArray(Charsets.UTF_8).size>65536){host.error(AgentUi.word(AgentWord.ERROR));return};persistDraft(true);sendInFlight=true;renderStatus();val binding=server;val scope=s.scope(binding);val g=epoch
   work.execute{try{if(epoch!=g||io.binding()!=binding)return@execute;require(!store.unresolved(scope,"run.create",id)){"agent_uncertain_admission"};if(epoch!=g)return@execute;val result=actions.dispatch(binding,s,"run.create",id,JSONObject().put("opId",UUID.randomUUID().toString()).put("input",text),draftTarget=id,draftRevision=revision);main.post{if(epoch==g){sendInFlight=false;accepted(result.action)};if(epoch==g){lastError=result.failure;if(result.action.status=="accepted"){stopObservation();selectedRun=result.action.receipt?.optString("runId").orEmpty();};snapshot();refresh()}}}catch(e:Exception){main.post{if(epoch==g){sendInFlight=false;host.error(e.message?:AgentUi.word(AgentWord.ERROR));snapshot()}}}}

@@ -21,22 +21,17 @@ internal object AgentUi{
  fun label(view:TextView,key:AgentWord){Ui.watch(view,"agent-label"){view.text=word(key);view.contentDescription=word(key)}}
  fun detail(context:Context,text:String):AlertDialog{val field=PocketEmoji.view(context).apply{UiStyle.bindText(this);PocketEmoji.bind(this,text);setTextIsSelectable(true);setPadding(12,12,12,12)};return EpocDialogBuilder(context).titleUi{word(AgentWord.DETAILS)}.setView(ScrollView(context).apply{addView(field)}).negativeUi("Sluiten",null).showUi()}
  fun prompt(context:Context,control:AgentControl,draft:Pair<String,Int>,available:()->Boolean,save:(String,Int)->Unit,submit:(AgentControl,String,String)->Unit):AlertDialog{
-  val clarify=control.kind=="clarify";val content=control.raw
-  val text=content.optString("question").ifBlank{content.optString("prompt").ifBlank{content.optString("command").ifBlank{content.optJSONObject("detail")?.optString("command").orEmpty().ifBlank{content.toString(2)}}}}
-  val box=LinearLayout(context).apply{orientation=LinearLayout.VERTICAL;setPadding(12,8,12,8)}
-  box.addView(PocketEmoji.view(context).apply{UiStyle.bindText(this);PocketEmoji.bind(this,text);setTextIsSelectable(true)})
-  val field=EditText(context).apply{UiStyle.bindText(this);inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE;maxLines=5;setText(draft.first);setSelection(draft.second.coerceIn(0,draft.first.length))}
-  if(clarify){
-   box.addView(field);val choices=content.optJSONArray("choices")?:content.optJSONArray("choices_offered")
-   if(choices!=null)for(i in 0 until choices.length()){val choice=choices.opt(i);if(choice is String)box.addView(Button(context).apply{this.text=choice;isAllCaps=false;setOnClickListener{field.setText(choice);field.setSelection(choice.length);save(choice,choice.length)}})}
-  }
-  val stale=TextView(context).apply{UiStyle.bindText(this)};box.addView(stale)
-  val dialog=EpocDialogBuilder(context).setView(ScrollView(context).apply{addView(box)}).setPositiveButton(word(if(clarify)AgentWord.ANSWER else AgentWord.ALLOW),null).setNegativeButton(word(AgentWord.CANCEL),null).apply{if(!clarify)setNeutralButton(word(AgentWord.DENY),null)}.create()
+  val clarify=control.kind=="clarify";lateinit var dialog:AlertDialog
+  val card=AgentQuestionCard(context,control,draft.first,{save(it,0)},{answer,choice->
+   dialog.getButton(-1)?.isEnabled=false;dialog.getButton(-3)?.isEnabled=false
+   if(available()){dialog.dismiss();submit(control,answer,choice)}
+  },showActions=false)
+  val stale=TextView(context).apply{UiStyle.bindText(this)}
+  val box=LinearLayout(context).apply{orientation=LinearLayout.VERTICAL;setPadding(12,8,12,8);addView(card);addView(stale)}
+  dialog=EpocDialogBuilder(context).setView(ScrollView(context).apply{addView(box)}).setPositiveButton(word(if(clarify)AgentWord.ANSWER else AgentWord.ALLOW),null).setNegativeButton(word(AgentWord.CANCEL),null).apply{if(!clarify)setNeutralButton(word(AgentWord.DENY),null)}.create()
   fun title(){dialog.setTitle(word(if(clarify)AgentWord.QUESTION else AgentWord.APPROVAL));dialog.getButton(-1)?.text=word(if(clarify)AgentWord.ANSWER else AgentWord.ALLOW)+" (Ctrl+Enter)";dialog.getButton(-2)?.text=word(AgentWord.CANCEL)+" (Esc)";dialog.getButton(-3)?.text=word(AgentWord.DENY)}
-  fun send(choice:String){if(clarify)save(field.text.toString(),field.selectionStart.coerceAtLeast(0));if(!available()){label(stale,AgentWord.REVIEW);dialog.getButton(-1).isEnabled=false;dialog.getButton(-3)?.isEnabled=false;return};if(clarify&&field.text.isBlank()){field.requestFocus();return};dialog.getButton(-1).isEnabled=false;dialog.getButton(-3)?.isEnabled=false;val answer=if(clarify)field.text.toString()else "";dialog.dismiss();submit(control,answer,choice)}
-  dialog.setOnShowListener{title();if(clarify)field.requestFocus();dialog.getButton(-1).setOnClickListener{send(if(clarify)""else "once")};dialog.getButton(-3)?.setOnClickListener{send("deny")};dialog.getButton(-2).setOnClickListener{dialog.dismiss()};Ui.watch(dialog.window!!.decorView,"agent-prompt"){title()}}
-  dialog.setOnDismissListener{if(clarify)save(field.text.toString(),field.selectionStart.coerceAtLeast(0))}
-  field.addTextChangedListener(object:android.text.TextWatcher{override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){};override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){if(clarify)save(field.text.toString(),field.selectionStart.coerceAtLeast(0))};override fun afterTextChanged(s:android.text.Editable?){} })
+  fun send(choice:String){if(!available()){label(stale,AgentWord.REVIEW);card.setClaimed(true);dialog.getButton(-1).isEnabled=false;dialog.getButton(-3)?.isEnabled=false;return};card.trySubmit(choice)}
+  dialog.setOnShowListener{title();card.focusFirst();dialog.getButton(-1).setOnClickListener{send(if(clarify)""else "once")};dialog.getButton(-3)?.setOnClickListener{send("deny")};dialog.getButton(-2).setOnClickListener{dialog.dismiss()};Ui.watch(dialog.window!!.decorView,"agent-prompt"){title()}}
   dialog.setOnKeyListener{_,key,event->if(event.action!=KeyEvent.ACTION_DOWN)false else when{
    key==KeyEvent.KEYCODE_ESCAPE->{dialog.dismiss();true}
    key==KeyEvent.KEYCODE_ENTER&&event.isCtrlPressed->{if(event.repeatCount==0)send(if(clarify)""else "once");true}
@@ -69,7 +64,8 @@ internal object AgentProjection{
  private fun present(value:Any?)=value!=null&&value!=JSONObject.NULL&&when(value){is String->value.isNotBlank();is org.json.JSONArray->value.length()>0;else->true}
  private fun internalEvent(e:JSONObject):Boolean{val kind=string(e,"event");return kind in internalTypes||listOf("reasoning.","thinking.","thought.","message.reasoning.").any{kind.startsWith(it)}||string(e,"channel") in internalTypes||string(e,"content_type") in internalTypes}
  private fun reasoningFields(v:JSONObject)=listOf("reasoning","reasoning_content").any{present(v.opt(it))}
- fun content(value:Any?):String=when(value){is String->value;is org.json.JSONArray->(0 until value.length()).joinToString("\n"){n->val b=value.opt(n);if(b is JSONObject&&b.optString("type") in listOf("text","input_text","output_text"))b.optString("text")else "[${(b as?JSONObject)?.optString("type","attachment")?:"attachment"}]"};null,JSONObject.NULL->"";else->value.toString()}
+ /** Image blocks survive as `![alt](src)` so [AgentRichText] can show them; other non-text blocks stay `[type]`. */
+ fun content(value:Any?):String=AgentRichText.markdown(value)
  internal fun visibleContent(message:JSONObject):String{
   val value=message.opt("content");if(value !is org.json.JSONArray)return content(value)
   val shown=org.json.JSONArray();for(i in 0 until value.length()){val b=value.opt(i);if(b !is JSONObject||(string(b,"type") !in toolTypes&&(string(message,"role")!="assistant"||string(b,"type") !in internalTypes)))shown.put(b)};return content(shown)
@@ -251,7 +247,7 @@ internal class AgentActivityView(context:Context,private val command:EpocCommand
 }
 internal class AgentMessageView(context:Context):android.widget.FrameLayout(context){
  private var role="";private var body:String?=null
- fun bind(row:AgentRow){val next=row.body.orEmpty();if(role==row.role&&body==next)return;role=row.role.orEmpty();body=next;removeAllViews();val shown=if(next.length>24000)AgentUi.word(AgentWord.PREVIEW)+"\n"+next.takeLast(24000)else next;addView(chatBubble(context,JSONObject().put("text",shown).put("isOwn",role=="user").put("state","")));setOnLongClickListener{AgentUi.detail(context,next);true}}
+ fun bind(row:AgentRow){val next=row.body.orEmpty();if(role==row.role&&body==next)return;role=row.role.orEmpty();body=next;removeAllViews();addView(AgentRichText.bubble(context,next,role=="user"));setOnLongClickListener{AgentUi.detail(context,next);true}}
 }
 internal class AgentRows(private val context:Context,private val onToggle:(Int)->Unit={}):BaseAdapter(){
  private var unreadKey:String?=null;private var rows=emptyList<AgentRow>();private var projected=emptyList<AgentRow>();private var admissionPending=false;private var scope="";private var active=false;private val views=mutableListOf<java.lang.ref.WeakReference<AgentActivityView>>();private var detailDialog:AlertDialog?=null
