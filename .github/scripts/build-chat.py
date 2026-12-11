@@ -18,7 +18,11 @@ if not re.fullmatch(r'\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?', version):
 if publish and os.environ.get('SOURCE_REF') != 'v' + version:
     raise SystemExit('Release tag must match VERSION')
 code = os.environ.get('BUILD_CODE', '1')
-if not re.fullmatch('[1-9][0-9]*', code) or int(code) > 2100000000:
+offset = os.environ.get('VERSION_CODE_OFFSET', '0') or '0'
+if not re.fullmatch('[1-9][0-9]*', code) or not re.fullmatch('[0-9]+', offset):
+    raise SystemExit('Invalid version code')
+code = str(int(code) + int(offset))
+if int(code) > 2100000000:
     raise SystemExit('Invalid version code')
 env = os.environ.copy()
 with tempfile.TemporaryDirectory(prefix='chat-signing-') as private:
